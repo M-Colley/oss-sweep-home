@@ -1,0 +1,22 @@
+[project]
+name = "oss-sweep-home"
+version = "0.1.0"
+description = "A volunteer desktop client for reviewed open source fixes"
+requires-python = ">=3.13"
+license = "MIT"
+dependencies = []
+
+[project.scripts]
+oss-sweep-home = "sweep_home.__main__:main"
+
+[tool.setuptools]
+packages = ["sweep_home"]
+
+[tool.ruff]
+line-length = 105
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"sweep_home/_snapshot.py" = ["I"]

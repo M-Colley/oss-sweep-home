@@ -1,0 +1,65 @@
+name: Test and package
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Test and package (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows
+            runner: windows-2025
+          - target: linux
+            runner: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.15.3"
+          architecture: x64
+      - name: Install Xvfb
+        if: matrix.target == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y xvfb xauth
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+      - name: Run Docker verification smoke test
+        if: matrix.target == 'linux'
+        env:
+          SWEEP_HOME_VERIFY_IMAGE: python:3.14-slim@sha256:03d49e06b761277805c529646a538515c22d7b1e2240fc62b704b0e027a2ae2e
+        run: |
+          docker pull "$SWEEP_HOME_VERIFY_IMAGE"
+          python -m unittest tests.test_verify.DockerSmokeTests -v
+      - name: Install build requirements
+        run: |
+          python -m pip install --only-binary=:all: -r build-requirements.txt
+      - name: Build and smoke-test Windows executable
+        if: matrix.target == 'windows'
+        run: python scripts/build.py --output "${{ runner.temp }}/oss-sweep-home-artifact"
+      - name: Build and smoke-test Linux executable
+        if: matrix.target == 'linux'
+        run: xvfb-run -a python scripts/build.py --output "${{ runner.temp }}/oss-sweep-home-artifact"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: oss-sweep-home-${{ matrix.target }}
+          path: ${{ runner.temp }}/oss-sweep-home-artifact/
+          if-no-files-found: error
