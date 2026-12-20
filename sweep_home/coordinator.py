@@ -50,6 +50,36 @@ def _digest(key):
     return hashlib.sha256(key.encode("ascii")).digest()
 
 
+def read_task_file(path: Path) -> dict:
+    """Decode a size-bounded input file before checking admission."""
+    if not path.is_file():
+        raise ValueError("Select an OSS Sweep task file.")
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    if len(raw) > 1024 * 1024:
+        raise ValueError("Task file exceeds 1 MiB")
+    try:
+        return _decode(raw)
+    except (ValueError, RecursionError):
+        raise ValueError("Expected one UTF-8 JSON object with unique fields.") from None
+
+
+def validate_admission(task: dict) -> None:
+    """Apply snapshot restrictions. Operators verify consent and rights separately."""
+    validate_task(task)
+    if task["license"] not in LICENSES:
+        raise ValueError("The project license is outside the pilot's supported list.")
+    if re.search(
+        r"has_pull_requests\s*[:=]\s*false|pull requests (?:are )?(?:turned off|disabled)"
+        r"|collaborators_only|unrecognized pull_request_creation_policy",
+        " ".join(task.get("hints", ())),
+        re.I,
+    ):
+        raise ValueError("Repository restricts contributions or reports an unknown policy")
+    if not re.fullmatch(r"[a-f0-9]{24}", task["id"]):
+        raise ValueError("Expected a prepared OSS Sweep task ID")
+
+
 class Coordinator:
     def __init__(self, path):
         self.path = Path(path).absolute()
@@ -119,18 +149,9 @@ class Coordinator:
 
     def enqueue(self, task, *, consent, license_id):
         raw = _item(task)
-        validate_task(task)
-        if consent is not True or license_id not in LICENSES or task.get("license") != license_id:
+        validate_admission(task)
+        if consent is not True or task["license"] != license_id:
             raise ValueError("Confirm project consent and the exact supported SPDX license")
-        if re.search(
-            r"has_pull_requests\s*[:=]\s*false|pull requests (?:are )?(?:turned off|disabled)"
-            r"|collaborators_only|unrecognized pull_request_creation_policy",
-            " ".join(task.get("hints", ())),
-            re.I,
-        ):
-            raise ValueError("Repository restricts contributions or reports an unknown policy")
-        if not re.fullmatch(r"[a-f0-9]{24}", task["id"]):
-            raise ValueError("Expected a prepared OSS Sweep task ID")
         with self._transaction() as db:
             return bool(
                 db.execute(
@@ -347,11 +368,9 @@ def main(argv=None):
         elif args.command == "revoke":
             queue.revoke(args.name)
         elif args.command == "enqueue":
-            with args.task.open("rb") as source:
-                raw = source.read(1024 * 1024 + 1)
-            if len(raw) > 1024 * 1024:
-                raise ValueError("Task file exceeds 1 MiB")
-            added = queue.enqueue(_decode(raw), consent=args.consent, license_id=args.license)
+            added = queue.enqueue(
+                read_task_file(args.task), consent=args.consent, license_id=args.license
+            )
             print("Queued" if added else "Already queued or completed")
         elif args.command == "export":
             count = queue.export(args.directory, all_results=args.all)

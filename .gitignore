@@ -12,3 +12,6 @@ dist/
 *.json
 *.patch
 *.diff
+
+!examples/rounding/task.json
+!examples/rounding/result.json

@@ -15,6 +15,12 @@ python -m oss_sweep issues OWNER/REPO --issue 123 --prepare --skip-assigned --sk
 
 Inspect the chosen task and confirm that every included file can be redistributed. Keep its license and attribution notices available to participants. Use an OSS Sweep v1 GitHub snapshot with an exact license identifier, up to 64 KiB of context and 128 KiB of compact UTF-8 JSON. The local input file can contain up to 1 MiB including whitespace. The pilot accepts MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD and Zlib. It rejects known disabled, collaborator-only and unrecognized PR policy hints. Hints can be stale or absent. The operator checks live eligibility before admission.
 
+## Offer a file assignment
+
+After confirming the requester's project role, record the opt-in link, issue, AI permissions, daily PR ceiling, review requirement and withdrawal process. Verify the task against the pinned upstream commit. Record the task ID and one named volunteer before sending the reviewed JSON file. Keep file assignments out of the team queue. An offline copy cannot be recalled or centrally metered. Recheck the assignment and consent before accepting a result. Compare the returned repository, revision and task ID, review the edit, and follow [the verification instructions](VERIFY.md). The reviewer supplies the regression independently.
+
+When a maintainer withdraws, stop assigning tasks, notify active participants and hold any existing work. A request granting zero PRs stays local. Requests that require human review need a recorded independent verdict before submission. A volunteer or issue author cannot grant repository permissions on behalf of the maintainer.
+
 ## 2. Initialize, invite and enqueue
 
 Run these commands from the Home checkout. Use a private state directory outside the checkout. Restrict access to the operator account, including on Windows. Keep the database and backups on local storage. Substitute your own paths, participant pseudonym and verified SPDX identifier.
