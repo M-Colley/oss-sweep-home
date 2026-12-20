@@ -10,9 +10,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ._snapshot import validate_repo
+from .coordinator import validate_admission
 from .ledger import Ledger
 from .network import OUTPUT, Provider, SubmissionConflict, Team, extract, request_for, usage
-from .protocol import build_result, encode, validate_result, validate_task
+from .protocol import build_result, encode, validate_result
 
 
 def state_root():
@@ -36,9 +37,11 @@ class Limits:
 
 
 class Session:
-    def __init__(self, url, invite, repo, key, limits, root=None):
+    def __init__(self, url, invite, repo, key, limits, root=None, *, provider=None):
         self.team = Team(url, invite)
-        self.provider = Provider(key)
+        if provider is not None and key:
+            raise ValueError("Choose one model provider.")
+        self.provider = provider if provider is not None else Provider(key)
         self.repo = validate_repo(repo)
         self.limits = limits
         self.identity = hashlib.sha256(encode([self.team.url, self.repo.lower(), invite])).hexdigest()
@@ -116,7 +119,7 @@ class Session:
                 log("No assignments available. Session ended.")
                 break
             task = packet["task"]
-            validate_task(task)
+            validate_admission(task)
             if task["repository"].lower() != self.repo.lower():
                 raise ValueError("Coordinator returned another repository. Session stopped.")
             task_id = task["id"]
@@ -127,7 +130,7 @@ class Session:
             if stop.is_set():
                 break
             request = request_for(task)
-            log(f"Checking input size at {task['base_sha'][:8]} with OpenAI.")
+            log(f"Checking input size at {task['base_sha'][:8]}.")
             tokens = self.provider.count(request)
             if type(tokens) is not int or not 1 <= tokens <= 200000:
                 raise ValueError("Input tokens could not be verified.")

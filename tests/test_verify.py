@@ -2,6 +2,7 @@ import json
 import os
 import sys
 from hashlib import sha1
+from pathlib import Path
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
@@ -122,6 +123,18 @@ class DockerSmokeTests(TestCase):
         self.assertEqual(evidence["after"]["exit_code"], 0)
         self.assertEqual(evidence["os"], "linux")
         self.assertEqual(len(evidence["sha256"]["reviewer"]), 64)
+
+    def test_recorded_local_candidate_and_independent_boundary_cases(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "rounding"
+        evidence = verify.verify(
+            json.loads((path / "task.json").read_bytes()),
+            json.loads((path / "result.json").read_bytes()),
+            (path / "reviewer.py").read_bytes(),
+            image=os.environ["SWEEP_HOME_VERIFY_IMAGE"],
+        )
+        self.assertTrue(evidence["verified"], json.dumps(evidence))
+        self.assertEqual(evidence["before"]["exit_code"], 1)
+        self.assertEqual(evidence["after"]["exit_code"], 0)
 
     def test_unexpected_error_after_printing_marker_fails_verification(self):
         evidence = verify.verify(

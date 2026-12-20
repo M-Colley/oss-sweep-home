@@ -7,8 +7,11 @@ from queue import Empty, SimpleQueue
 from threading import Event, Thread
 from tkinter import filedialog, messagebox, ttk
 
-from . import protocol, verify
-from .session import Limits, Session
+from . import packages, protocol, verify
+from .ledger import Ledger
+from .local import LocalProvider
+from .network import Provider
+from .session import Limits, Session, state_root
 
 NAVY = "#122f37"
 INK = "#173942"
@@ -30,6 +33,7 @@ class Window:
         self.events = SimpleQueue()
         self.stop = Event()
         self.busy = False
+        self.extra_controls = []
         banner = tk.Frame(root, bg=NAVY, padx=22, pady=14)
         banner.pack(fill="x")
         icon = tk.Canvas(banner, bg=NAVY, width=44, height=38, highlightthickness=0)
@@ -45,7 +49,8 @@ class Window:
         self.nav = []
         for name, method in [
             ("Try a fix", self.example),
-            ("Contribute", self.contribute),
+            ("Work package", self.package),
+            ("Team queue", self.contribute),
             ("Verify", self.verification),
         ]:
             b = self.button(bar, name, method, False)
@@ -104,6 +109,7 @@ class Window:
             b.configure(bg=PALE if index == i else WHITE, fg=TEAL if index == i else INK)
         for child in self.body.winfo_children():
             child.destroy()
+        self.extra_controls = []
         self.canvas.yview_moveto(0)
         self.status.configure(text="OFFLINE" if index == 0 else "READY")
         self.label(self.body, title, 16, INK, True).pack(fill="x")
@@ -140,13 +146,13 @@ class Window:
         ).pack(fill="x")
         self.label(
             self.body,
-            "This example uses a fixed edit. Live contributions use a project invitation and your own OpenAI API key.",
+            "This example uses a fixed edit. Open a downloaded package to use a local model or your own OpenAI API key.",
             10,
             MUTE,
         ).pack(fill="x", pady=14)
         buttons = tk.Frame(self.body, bg=PAPER)
         buttons.pack(fill="x")
-        self.button(buttons, "Set contribution limits", self.contribute).pack(side="left")
+        self.button(buttons, "Open a work package", self.package).pack(side="left")
         self.button(buttons, "Test with Docker", self.verification, False).pack(side="left", padx=10)
 
     def fields(self, names):
@@ -173,7 +179,9 @@ class Window:
                         f.delete(0, "end")
                         f.insert(0, path)
 
-                ttk.Button(frame, text="Browse", command=browse).grid(row=i, column=2, padx=6)
+                picker = ttk.Button(frame, text="Browse", command=browse)
+                picker.grid(row=i, column=2, padx=6)
+                self.extra_controls.append(picker)
 
     def actions(self, label, method, stop=False):
         self.actionbar = tk.Frame(self.body, bg=PAPER)
@@ -189,13 +197,133 @@ class Window:
         self.meter = self.label(self.body, "", 10, MUTE)
         self.meter.pack(fill="x")
 
-    def contribute(self):
+    def model_choice(self):
+        self.model = tk.StringVar(value="local")
+        row = tk.Frame(self.body, bg=PAPER)
+        row.pack(fill="x", pady=(0, 8))
+        for value, text in (("local", "Local llama.cpp"), ("openai", "OpenAI API")):
+            button = ttk.Radiobutton(
+                row, variable=self.model, value=value, text=text, command=self.provider_changed
+            )
+            self.extra_controls.append(button)
+            button.pack(side="left", padx=(0, 20))
+        self.model_note = self.label(self.body, "", 9, MUTE)
+        self.model_note.pack(fill="x", pady=(0, 7))
+
+    def provider_changed(self):
+        key = self.entries["OpenAI API key"]
+        key.configure(state="normal")
+        if self.model.get() == "local":
+            key.delete(0, "end")
+            key.configure(state="disabled")
+            self.model_note.configure(
+                text="Start llama-server at 127.0.0.1:8080. Source stays on this PC during inference."
+            )
+        else:
+            self.model_note.configure(
+                text="OpenAI receives source for counting and generation. GPT-5.4 mini API charges apply."
+            )
+
+    def package(self):
         if not self.page(
             1,
-            "Choose what to contribute",
-            "Use a trusted project invitation. Your provider receives the issue and source. The coordinator receives your unverified proposal.",
+            "Run one downloaded package",
+            "Choose a task JSON file. The proposed edit stays on this PC for you to inspect and return.",
         ):
             return
+        self.model_choice()
+        self.fields(
+            [
+                ("Work package", "", "file"),
+                ("OpenAI API key", "", "secret"),
+                ("Package tokens", "6000", ""),
+                ("Daily tokens (UTC)", "12000", ""),
+            ]
+        )
+        self.provider_changed()
+        self.label(
+            self.body,
+            "The limit covers input and up to 1,800 output tokens. Both limits must cover the reservation before generation.",
+            10,
+            MUTE,
+        ).pack(fill="x", pady=8)
+        self.actions("Review package and limits", self.start_package)
+
+    def start_package(self):
+        def value(name):
+            return self.entries[name].get().strip()
+
+        source = Path(value("Work package"))
+        local = self.model.get() == "local"
+        try:
+            if not source.is_file():
+                raise ValueError("Select a task JSON file.")
+            task = packages.load_package(source)
+            if not all(
+                value(k).isascii() and value(k).isdecimal() and len(value(k)) <= 7
+                for k in ("Package tokens", "Daily tokens (UTC)")
+            ):
+                raise ValueError("Enter whole token limits.")
+            limits = Limits(daily=int(value("Daily tokens (UTC)")), session=int(value("Package tokens")))
+            provider = LocalProvider() if local else Provider(value("OpenAI API key"))
+            ledger = Ledger(state_root() / "budget.sqlite3")
+            used = ledger.usage("preview")[0]
+        except ValueError as error:
+            self.note.configure(text=str(error)[:160])
+            return
+        except Exception:
+            self.note.configure(text="Cannot open this task or token ledger.")
+            return
+        dest = filedialog.asksaveasfilename(
+            title="Save proposal as a new file", initialfile="result.json", defaultextension=".json"
+        )
+        if not dest:
+            return
+        if Path(dest).exists():
+            self.note.configure(text="Choose a new file to preserve existing results.")
+            return
+        disclosure = (
+            "The local model will receive the snapshot on this PC."
+            if local
+            else "OpenAI will receive the issue and source. API charges apply."
+        )
+        if not messagebox.askokcancel(
+            "Confirm work package",
+            f"Repository: {task['repository']}\nCommit: {task['base_sha']}\nFiles: {len(task['files'])}    License: {task['license']}\nPackage maximum: {limits.session:,} tokens\nToday: {used:,} / {limits.daily:,} tokens\n\n{disclosure}\nThe result stays local. Run this package?",
+        ):
+            return
+        self.entries["OpenAI API key"].delete(0, "end")
+
+        def work():
+            try:
+                packages.run_package(
+                    source,
+                    Path(dest),
+                    provider,
+                    limits.session,
+                    limits.daily,
+                    log=lambda msg: self.events.put(("note", msg)),
+                    expected_task_id=task["id"],
+                )
+                self.events.put(
+                    ("note", "Proposal saved. Check the diff and have a reviewer run the regression.")
+                )
+            finally:
+                total = ledger.usage("preview")[0]
+                self.events.put(
+                    ("meter", f"Today including holds    {total:,} / {limits.daily:,} tokens")
+                )
+
+        self.run(work, "LOCAL MODEL" if local else "OPENAI API")
+
+    def contribute(self):
+        if not self.page(
+            2,
+            "Join a project queue",
+            "Use a trusted invitation. Your coordinator receives each proposal for independent review.",
+        ):
+            return
+        self.model_choice()
         self.fields(
             [
                 ("Coordinator", "", ""),
@@ -207,9 +335,10 @@ class Window:
                 ("Maximum tasks", "1", ""),
             ]
         )
+        self.provider_changed()
         self.label(
             self.body,
-            "Use owner/repo. This PC requests one change at a time with GPT-5.4 mini. Keys are cleared on start. API charges apply.",
+            "Use owner/repo. This PC requests one change at a time. Both limits include input and output.",
             9,
             MUTE,
         ).pack(fill="x", pady=(8, 0))
@@ -219,7 +348,8 @@ class Window:
         values = [f.get().strip() for f in self.entries.values()]
         try:
             limits = Limits(*(int(v) for v in values[4:]))
-            session = Session(*values[:4], limits)
+            local = self.model.get() == "local"
+            session = Session(*values[:4], limits, provider=LocalProvider() if local else None)
             daily, _ = session.ledger.usage(session.identifier)
         except ValueError as error:
             self.note.configure(
@@ -229,9 +359,14 @@ class Window:
         except Exception:
             self.note.configure(text="Cannot open local budget storage.")
             return
+        disclosure = (
+            "Your local model receives the source."
+            if local
+            else "OpenAI receives source for counting and generation. API charges apply."
+        )
         if not messagebox.askokcancel(
-            "Confirm paid session",
-            f"Project: {session.repo}\nCoordinator: {session.team.url}\nDaily use including reservations: {daily:,} / {limits.daily:,}\nSession limit: {limits.session:,} tokens, {limits.jobs} task(s).\n\nOpenAI receives source for counting and generation. API charges apply. Send proposals to this coordinator?",
+            "Confirm session",
+            f"Project: {session.repo}\nCoordinator: {session.team.url}\nDaily use including reservations: {daily:,} / {limits.daily:,}\nSession limit: {limits.session:,} tokens, {limits.jobs} task(s).\n\n{disclosure} Send proposals to this coordinator?",
         ):
             return
         for name in ("Invitation", "OpenAI API key"):
@@ -257,7 +392,7 @@ class Window:
                     )
                 )
 
-        self.run(work, "CONTRIBUTING")
+        self.run(work, "LOCAL MODEL" if local else "OPENAI API")
 
     @staticmethod
     def usage(session):
@@ -266,7 +401,7 @@ class Window:
 
     def verification(self):
         if not self.page(
-            2,
+            3,
             "Run the regression twice",
             "Use a dedicated Docker machine. Read the test first. Each version runs in a fresh Linux container without network access.",
         ):
@@ -290,6 +425,7 @@ class Window:
             self.actionbar, "Test built-in example", lambda: self.check(demo=True), False
         )
         self.demo_button.pack(side="left", padx=8)
+        self.extra_controls.append(self.demo_button)
 
     def check(self, demo=False):
         if self.busy:
@@ -365,11 +501,12 @@ class Window:
         self.busy = True
         self.stop.clear()
         self.status.configure(text=status)
+        self.root.after_idle(lambda: self.canvas.yview_moveto(1))
         self.go.configure(state="disabled")
         self.note.configure(text="Starting…")
         self.meter.configure(text="")
         self.cancel.configure(state="normal", text="Stop after task")
-        for control in self.nav + list(self.entries.values()):
+        for control in self.nav + self.extra_controls + list(self.entries.values()):
             control.configure(state="disabled")
 
         def execute():
@@ -401,8 +538,10 @@ class Window:
                     return
                 self.status.configure(text="STOPPED" if self.stop.is_set() else "ENDED")
                 self.cancel.configure(state="disabled", text="Stop after task")
-                for control in self.nav + list(self.entries.values()) + [self.go]:
+                for control in self.nav + self.extra_controls + list(self.entries.values()) + [self.go]:
                     control.configure(state="normal")
+                if "OpenAI API key" in self.entries:
+                    self.provider_changed()
                 break
             getattr(self, name).configure(text=value)
 
@@ -413,7 +552,7 @@ def launch(smoke=False):
         root.withdraw()
     window = Window(root)
     if smoke:
-        for page in (window.contribute, window.verification, window.example):
+        for page in (window.package, window.contribute, window.verification, window.example):
             page()
             root.update_idletasks()
         root.destroy()
