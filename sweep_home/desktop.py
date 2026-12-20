@@ -11,6 +11,7 @@ from . import packages, protocol, verify
 from .ledger import Ledger
 from .local import LocalProvider
 from .network import Provider
+from .panel import VolunteerPanel
 from .session import Limits, Session, state_root
 
 NAVY = "#122f37"
@@ -22,7 +23,7 @@ WHITE = "#ffffff"
 MUTE = "#47626a"
 
 
-class Window:
+class Window(VolunteerPanel):
     def __init__(self, root):
         self.root = root
         root.title("OSS Sweep Home")
@@ -52,6 +53,7 @@ class Window:
             ("Work package", self.package),
             ("Team queue", self.contribute),
             ("Verify", self.verification),
+            ("Volunteer", self.volunteer),
         ]:
             b = self.button(bar, name, method, False)
             b.pack(side="left", padx=3, pady=6)
@@ -110,6 +112,7 @@ class Window:
         for child in self.body.winfo_children():
             child.destroy()
         self.extra_controls = []
+        self.active_index = index
         self.canvas.yview_moveto(0)
         self.status.configure(text="OFFLINE" if index == 0 else "READY")
         self.label(self.body, title, 16, INK, True).pack(fill="x")
@@ -152,7 +155,8 @@ class Window:
         ).pack(fill="x", pady=14)
         buttons = tk.Frame(self.body, bg=PAPER)
         buttons.pack(fill="x")
-        self.button(buttons, "Open a work package", self.package).pack(side="left")
+        self.button(buttons, "Volunteer", self.volunteer).pack(side="left", padx=(0, 8))
+        self.button(buttons, "Open a work package", self.package, False).pack(side="left")
         self.button(buttons, "Test with Docker", self.verification, False).pack(side="left", padx=10)
 
     def fields(self, names):
@@ -211,6 +215,8 @@ class Window:
         self.model_note.pack(fill="x", pady=(0, 7))
 
     def provider_changed(self):
+        if self.active_index == 4:
+            self.checks_changed()
         key = self.entries["OpenAI API key"]
         key.configure(state="normal")
         if self.model.get() == "local":
@@ -529,8 +535,11 @@ class Window:
             try:
                 name, value = self.events.get_nowait()
             except Empty:
-                self.root.after(100, self.refresh)
+                self.root.after(350 if self.active_index == 4 else 100, self.refresh)
                 break
+            if name == "progress":
+                self.activity.configure(value=value)
+                continue
             if name == "done":
                 self.busy = False
                 if self.closing:
@@ -546,16 +555,25 @@ class Window:
             getattr(self, name).configure(text=value)
 
 
-def launch(smoke=False):
+def launch(smoke=False, *, resume=False):
     root = tk.Tk()
     if smoke:
         root.withdraw()
     window = Window(root)
     if smoke:
-        for page in (window.package, window.contribute, window.verification, window.example):
+        for page in (
+            window.package,
+            window.contribute,
+            window.volunteer,
+            window.verification,
+            window.example,
+        ):
             page()
             root.update_idletasks()
         root.destroy()
     else:
+        if resume:
+            window.volunteer()
+            root.after_idle(lambda: window.restore_profile(automatic=True))
         root.mainloop()
     return 0

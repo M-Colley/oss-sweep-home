@@ -2,11 +2,17 @@
 
 [![Test and package](https://github.com/M-Colley/oss-sweep-home/actions/workflows/ci.yml/badge.svg)](https://github.com/M-Colley/oss-sweep-home/actions/workflows/ci.yml)
 
-Use a local model, contribute a limited number of API tokens or run a regression test on your PC. A coordinator assigns one documented problem at a time. A separate reviewer checks the proposed fix before anyone contacts the maintainer.
+Volunteer an idle Windows or Linux PC for one approved open source project. Use a local model, contribute a limited number of API tokens or run a regression test. A coordinator assigns one documented problem at a time. A separate reviewer checks the proposed fix before anyone contacts the maintainer.
 
 **[Download the desktop pilot for Windows or Linux](https://github.com/M-Colley/oss-sweep-home/releases/latest)** · [Run a team](COORDINATOR.md) · [Verify a fix](VERIFY.md)
 
-Open a downloaded JSON task on its own or join an invitation-only queue. Each group operates its own coordinator. The desktop app starts offline, has no preconfigured server and needs no GitHub credentials.
+## Volunteer automatically
+
+Open **Volunteer** and choose **Run local trial** to exercise a SETI@home-style queue on your PC without a model or credentials. A synthetic assignment travels through a temporary HTTP coordinator to the review queue. The worker stops at its daily task cap. [Start volunteering](VOLUNTEER.md).
+
+For live work, enter a personal invitation and one repository. Set token and task limits. Home checks [idle time, power, CPU use and available memory](RESOURCES.md), waits for approved assignments and retries interrupted delivery. [Saving a profile and reopening at sign-in](PROFILE.md) are optional for local inference. Paid API keys stay in memory.
+
+You can also open a downloaded JSON task on its own or run a finite team session. Each group operates its own coordinator. The app has no preconfigured server and needs no GitHub credentials.
 
 ## Try it
 
@@ -70,7 +76,7 @@ The client supports small edits to one existing LF-terminated text file in a bou
 
 In team mode the invitation goes to your chosen coordinator. In local inference mode the client contacts a model on 127.0.0.1. Your API key goes only to the fixed OpenAI API origin. In hosted mode the client sends issue context and source to OpenAI with response storage disabled for generation. Review [provider data controls](https://developers.openai.com/api/docs/guides/your-data) before participating. The coordinator receives the proposed diff, summary, risks and task identifiers. It can associate proposals with your invitation and observe your connection address. Share only tasks cleared for public redistribution.
 
-The app keeps local state in `%LOCALAPPDATA%\OSS Sweep Home` on Windows or `$XDG_STATE_HOME/oss-sweep-home` on Linux, defaulting to `~/.local/state/oss-sweep-home`. Keep this directory private. It contains token reservations and an outbox for undelivered proposals. It does not store provider keys or raw invitation keys.
+The app keeps local state in `%LOCALAPPDATA%\OSS Sweep Home` on Windows or `$XDG_STATE_HOME/oss-sweep-home` on Linux, defaulting to `~/.local/state/oss-sweep-home`. Keep this directory private. It contains token reservations and an outbox for undelivered proposals. Provider keys remain in memory. An optional [local profile](PROFILE.md) keeps the coordinator invitation in the OS credential store.
 
 After an interrupted delivery, rejoin with the same invitation and repository. The client tries the saved submission before spending again. An expired result moves to local quarantine for review. A task with an uncertain model response stays charged and cannot run again on the same ledger. Ask the operator to reconcile it. Stop the session and revoke the invitation to leave a team.
 
