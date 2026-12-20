@@ -46,7 +46,7 @@ def _post(path, payload, *, timeout):
                 "Accept": "application/json",
                 "Accept-Encoding": "identity",
                 "Connection": "close",
-                "User-Agent": "oss-sweep-home/0.2",
+                "User-Agent": "oss-sweep-home/0.3",
             },
         )
         with connection.getresponse() as response:
@@ -130,6 +130,19 @@ class LocalProvider:
     def __init__(self):
         self._pending = None
         self._lock = Lock()
+
+    @staticmethod
+    def ready():
+        """Avoid leasing work when the local model has not started yet."""
+        connection = HTTPConnection("127.0.0.1", 8080, timeout=3)
+        try:
+            connection.request("GET", "/health", headers={"Connection": "close"})
+            with connection.getresponse() as response:
+                return response.status == 200 and json.loads(response.read(4096)).get("status") == "ok"
+        except (OSError, HTTPException, AttributeError, ValueError, RecursionError):
+            return False
+        finally:
+            connection.close()
 
     def count(self, request) -> int:
         with self._lock:

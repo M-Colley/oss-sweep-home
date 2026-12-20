@@ -25,6 +25,8 @@ When a maintainer withdraws, stop assigning tasks, notify active participants an
 
 Run these commands from the Home checkout. Use a private state directory outside the checkout. Restrict access to the operator account, including on Windows. Keep the database and backups on local storage. Substitute your own paths, participant pseudonym and verified SPDX identifier.
 
+Run `init` once for a new database. For an existing schema v1 database, stop the old server and make a private backup. Run `status` with the new coordinator before restarting the service. The first successful transaction upgrades the database to v2 and preserves members, leases, results and export history. Older coordinators reject v2. Restore the backup to roll back and reconcile any subsequent activity separately.
+
 ```sh
 python -m sweep_home.coordinator --db ../pilot/home.sqlite3 init
 python -m sweep_home.coordinator --db ../pilot/home.sqlite3 invite worker-01
@@ -38,13 +40,38 @@ Create one invitation per participant. The command displays a 256-bit bearer key
 python -m sweep_home.coordinator --db ../pilot/home.sqlite3 revoke worker-01
 ```
 
-Revocation blocks further calls and releases unfinished assignments immediately. Accepted work remains available for review. For a project withdrawal, stop service and remove public proxy access. Restart only with eligible work in a fresh database. A participant can retain an already downloaded copy.
+Revocation blocks further calls and releases unfinished assignments immediately. Accepted work remains available for review. Keep a stable pseudonym for each person. Reissuing a key for the same case-insensitive name preserves that person's task exclusions.
 
-## 3. Expose two HTTPS paths
+### Monitor the queue and pause a project
 
-The service binds only to `127.0.0.1:8765`. Keep it behind a trusted TLS reverse proxy on that same machine. Provide participants with a valid HTTPS origin. Configure the proxy to accept only POST requests to `/claim` and `/submit`. Forward the original `Authorization` and `Content-Type` headers and set the upstream `Host` to exactly `127.0.0.1:8765`, including the selected port. Reject browser origins. Disable request and payload logging, caching and redirects. Buffer requests, cap the body at 256 KiB, rate-limit clients, set timeouts and forward a single accurate `Content-Length`. The service handles one request at a time and rejects chunked and compressed bodies.
+Run these commands from a second terminal. Pause a repository immediately when permission changes.
+
+```sh
+python -m sweep_home.coordinator --db ../pilot/home.sqlite3 status
+python -m sweep_home.coordinator --db ../pilot/home.sqlite3 pause OWNER/REPO
+```
+
+`status` returns JSON counts without credentials, names or source. `members` counts active invitations. `queued`, `leased` and `awaiting_export` count unpaused work. Expired unfinished leases return to `queued`. Eligibility can vary by participant. `paused_repositories` and `paused_tasks` include all held projects and their tasks. `submitted` equals `pending` plus `approved` plus `rejected` across all projects, including held results. A proposal remains pending until an operator records a verdict.
+
+A pause persists across restarts. It blocks enqueue, claims, new submissions, verdicts and every export for that repository, including `--all`. A paused claim returns `{"task":null}`. Existing lease deadlines still apply. An active lease can be released. A submission under an active lease receives HTTP 503 during the pause. The client can retry the identical saved result after resumption until expiry. An identical retry of a previously accepted result still receives its receipt. Notify active participants and hold any earlier exports separately. A pause cannot recall files, stop an inference already underway or revoke a downloaded copy.
+
+Recheck consent and all queued work before running `python -m sweep_home.coordinator --db ../pilot/home.sqlite3 resume OWNER/REPO`. Keep a withdrawn project paused.
+
+## 3. Expose three HTTPS paths
+
+The service binds only to `127.0.0.1:8765`. Keep it behind a trusted TLS reverse proxy on that same machine. Provide participants with a valid HTTPS origin. Configure the proxy to accept only POST requests to `/claim`, `/release` and `/submit`. Forward the original `Authorization` and `Content-Type` headers and set the upstream `Host` to exactly `127.0.0.1:8765`, including the selected port. Reject browser origins. Disable request and payload logging, caching and redirects. Buffer requests, cap the body at 256 KiB, rate-limit clients, set timeouts and forward a single accurate `Content-Length`. The service handles one request at a time and rejects chunked and compressed bodies.
 
 Use UTF-8 JSON with `Content-Type: application/json` and `Authorization: Bearer <key>`. The client sends `{"repository":"OWNER/REPO"}` to `/claim`. A successful response contains `task` and an opaque `lease`, or `{"task":null}` when no task is available. Each participant holds one active lease for 60 minutes. Repeating a claim for that repository returns the same assignment without extending it. Restarting the service preserves the deadline. Keep the system clock synchronized.
+
+Return an unfinished lease with `{"lease":"...","reason":"seen"}` at `/release`. A successful release returns `{"released":true}` and makes the task available to other eligible participants. Choose the reason from this table.
+
+| Reason | Next assignment to the same participant |
+| --- | --- |
+| `seen` | Permanently skip this task. Use this for an existing local reservation or charge. |
+| `budget` | Skip this task until the next UTC midnight. |
+| `stop` | Allow immediate reassignment, including to the same participant. |
+
+An expired, foreign, submitted or previously released lease receives HTTP 409. Invalid reasons receive HTTP 400. A release changes queue eligibility only. It never refunds a token reservation.
 
 Submit `{"lease":"...","result":{...}}` to `/submit`. The coordinator checks the task ID, repository, base commit and proposed change. A result can contain at most 128 KiB of compact UTF-8 JSON. A successful response is `{"accepted":true}`. A retry with the same key, lease and result returns the same response even after expiry. A changed result, foreign lease or expired unfinished assignment receives HTTP 409. Discard stale work. A revoked or invalid key receives HTTP 401. For a transient service failure retry the identical submission. Never send another participant's key.
 
@@ -59,6 +86,25 @@ python -m oss_sweep import-result ../pilot/review-001/TASK_ID/task.json --result
 
 Replace `TASK_ID` with the exported directory name. Each task directory contains the source task, the complete `result.json`, its extracted `proposal.json` and private `review.json` metadata. This metadata records the participant pseudonym and Unix timestamps for consent and submission. Export marks the handoff only after all writes succeed. Ignore a partially written directory after a failure and retry with a fresh path. Add `--all` to recover previously exported results. Reconcile repeat exports by task ID.
 
-Import performs local checks. Treat all result text as untrusted. Keep the proposal author and reviewer separate. Reproduce the failure at the pinned base, prepare the candidate in an isolated checkout, then have a second person independently verify the committed patch. Collect matching Linux and Windows evidence. Follow the [OSS Sweep review and publication checks](https://github.com/M-Colley/oss-sweep/blob/main/FLEET.md) with a fresh reviewer verdict, separate evidence and the shared project limit. The private Home metadata cannot serve as a reviewer verdict.
+## 5. Record an independent verdict
 
-Run `python -m unittest discover -s tests -p "test_coordinator.py" -v` for a temporary loopback exercise with a synthetic task and no external services.
+Treat all result text as untrusted. Give a second person the exported `task.json` and `result.json` without changing the bytes. The reviewer inspects the diff, writes an independent regression and follows [the verification instructions](VERIFY.md) on a separate review machine. From the task folder, save the successful verifier output as UTF-8 JSON.
+
+```sh
+python -m sweep_home.verify task.json result.json reviewer.py > report.json
+```
+
+Obtain the verdict, original report and exact regression file directly from the reviewer through a trusted channel. Confirm that the reviewer and contributor are different people. The coordinator compares pseudonyms case-insensitively. Reports are unsigned. The operator must establish the reviewer's identity and confirm that the reviewer actually ran the test. The coordinator checks the pinned image reference, distinct markers, expected failure before the edit, success afterwards, container cleanup and SHA-256 digests of both exported files, both source snapshots and the reviewer script. It reads the evidence without executing the script. Keep the original script with the private review records.
+
+Record one final verdict per exported task. Use the first command for an approved proposal or the second for a rejected proposal. Replace `TASK_ID` and the reviewer pseudonym. The coordinator refuses to overwrite a verdict.
+
+```sh
+python -m sweep_home.coordinator --db ../pilot/home.sqlite3 review TASK_ID --reviewer reviewer-02 --verdict approved --report report.json --regression reviewer.py
+python -m sweep_home.coordinator --db ../pilot/home.sqlite3 review TASK_ID --reviewer reviewer-02 --verdict rejected
+```
+
+Run `python -m sweep_home.coordinator --db ../pilot/home.sqlite3 export ../pilot/audit-001 --all` to obtain updated records. The new `review.json` contains the state, reviewer and review timestamp. Approved records also include `report.json` and its SHA-256 digest. The original export remains unchanged.
+
+Import performs local checks. Reproduce the failure at the pinned base, prepare the candidate in an isolated checkout, then have a second person independently verify the committed patch. Collect matching Linux and Windows evidence. Follow the [OSS Sweep review and publication checks](https://github.com/M-Colley/oss-sweep/blob/main/FLEET.md) with a fresh reviewer verdict, separate evidence and the shared project limit. A Home verdict records a local review. Publication remains a separate operator decision.
+
+Run `python -m unittest tests.test_coordinator tests.test_admin -v` for temporary loopback requests, database upgrade and verdict checks using synthetic tasks and simulated Docker responses.

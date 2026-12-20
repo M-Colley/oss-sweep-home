@@ -1,12 +1,19 @@
 import json
 import os
 import sys
-from hashlib import sha1
+from contextlib import redirect_stdout
+from hashlib import sha1, sha256
+from io import StringIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Event, Thread
 from unittest import TestCase, skipUnless
 from unittest.mock import patch
 
-from sweep_home import protocol, verify
+from sweep_home import coordinator, protocol, trial, verify
+from sweep_home.resources import Gates
+from sweep_home.session import Limits, Session
+from sweep_home.worker import Worker
 
 REVIEWER = protocol.SAMPLE_REGRESSION
 IMAGE_ID = "sha256:" + "a" * 64
@@ -109,8 +116,136 @@ class PhaseTests(TestCase):
         self.assertEqual(result.state, "timeout")
 
 
+def _exercise_review_loop(test, image):
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        db = root / "queue.sqlite3"
+        queue = coordinator.Coordinator(db)
+        queue.init()
+        task = protocol.sample_task()
+        invite = queue.invite("volunteer")
+        test.assertTrue(queue.enqueue(task, consent=True, license_id="MIT"))
+        with coordinator.Server(queue, 0) as server:
+            thread = Thread(target=server.serve_forever, args=(0.02,))
+            thread.start()
+            try:
+                session = Session(
+                    f"http://127.0.0.1:{server.server_port}",
+                    invite,
+                    task["repository"],
+                    "",
+                    Limits(3000, 2000, 1),
+                    root=root / "worker",
+                    provider=trial._Example(),
+                )
+                with session.exclusive():
+                    status = Worker(session, Gates()).poll(Event(), lambda _message: None)
+                test.assertEqual(status.state, "delivered")
+            finally:
+                server.shutdown()
+                thread.join()
+
+        export = root / "export"
+        test.assertEqual(queue.export(export), 1)
+        folder = export / task["id"]
+        original = folder / "task.json"
+        proposal = folder / "result.json"
+        test.assertEqual(json.loads(original.read_bytes()), task)
+        test.assertEqual(json.loads(proposal.read_bytes()), protocol.sample_result())
+        test.assertEqual(json.loads((folder / "review.json").read_bytes())["state"], "pending_review")
+
+        script = root / "reviewer.py"
+        script.write_bytes(REVIEWER)
+        output = StringIO()
+        with redirect_stdout(output):
+            status = verify.main([str(original), str(proposal), str(script), "--image", image])
+        report = output.getvalue().encode("utf-8")
+        test.assertEqual(status, 0, output.getvalue())
+        evidence = json.loads(report)
+        test.assertEqual(evidence["before"]["exit_code"], 1)
+        test.assertEqual(evidence["after"]["exit_code"], 0)
+        test.assertEqual(evidence["sha256"]["task"], sha256(original.read_bytes()).hexdigest())
+        test.assertEqual(evidence["sha256"]["result"], sha256(proposal.read_bytes()).hexdigest())
+        test.assertEqual(evidence["sha256"]["reviewer"], sha256(REVIEWER).hexdigest())
+
+        report_file = root / "report.json"
+        wrong_hashes = {**evidence["sha256"], "result": "0" * 64}
+        report_file.write_bytes(protocol.encode({**evidence, "sha256": wrong_hashes}))
+        with test.assertRaisesRegex(ValueError, "exact export"):
+            queue.review(
+                task["id"],
+                reviewer="reviewer",
+                verdict="approved",
+                report=report_file,
+                regression=script,
+            )
+        test.assertEqual(queue.status()["approved"], 0)
+
+        report_file.write_bytes(report)
+        with test.assertRaisesRegex(ValueError, "own proposal"):
+            queue.review(
+                task["id"],
+                reviewer="volunteer",
+                verdict="approved",
+                report=report_file,
+                regression=script,
+            )
+        with redirect_stdout(StringIO()):
+            test.assertEqual(
+                coordinator.main(
+                    [
+                        "--db",
+                        str(db),
+                        "review",
+                        task["id"],
+                        "--reviewer",
+                        "reviewer",
+                        "--verdict",
+                        "approved",
+                        "--report",
+                        str(report_file),
+                        "--regression",
+                        str(script),
+                    ]
+                ),
+                0,
+            )
+        test.assertEqual(queue.status()["approved"], 1)
+        test.assertEqual(queue.status()["pending"], 0)
+        approved = root / "approved"
+        test.assertEqual(queue.export(approved, all_results=True), 1)
+        folder = approved / task["id"]
+        metadata = json.loads((folder / "review.json").read_bytes())
+        test.assertEqual(metadata["state"], "approved")
+        test.assertEqual(metadata["reviewer"], "reviewer")
+        test.assertEqual((folder / "report.json").read_bytes(), report)
+        test.assertEqual(metadata["report_sha256"], sha256(report).hexdigest())
+
+
+class ReviewBindingTests(TestCase):
+    def test_worker_export_and_verdict_without_docker(self):
+        def fake_process(_command, **options):
+            if "payload" in options:
+                payload = json.loads(options["payload"])
+                self.assertEqual(payload["reviewer"].encode(), REVIEWER)
+                if "(items + capacity - 1) // capacity" in payload["files"]["pages.py"]:
+                    return verify._Execution("completed", 0, b"EXPECTED-PASS\n")
+                return verify._Execution("completed", 1, b"EXPECTED-FAIL\n")
+            return verify._Execution("completed", 0, b"")
+
+        with (
+            patch.object(verify, "_docker_host", return_value="unix:///var/run/docker.sock"),
+            patch.object(verify, "_image", return_value=(IMAGE_ID, "linux", "amd64")),
+            patch.object(verify, "_bounded_process", side_effect=fake_process),
+        ):
+            _exercise_review_loop(self, verify.IMAGE)
+
+
 @skipUnless(os.environ.get("SWEEP_HOME_VERIFY_IMAGE"), "Requires a locally pulled trusted Docker image")
 class DockerSmokeTests(TestCase):
+    def test_worker_export_and_verdict_using_real_containers(self):
+        _exercise_review_loop(self, os.environ["SWEEP_HOME_VERIFY_IMAGE"])
+
     def test_demo_fails_then_passes_in_real_containers(self):
         evidence = verify.verify(
             protocol.sample_task(),

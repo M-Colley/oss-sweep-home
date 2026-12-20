@@ -12,6 +12,8 @@ from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+from . import protocol, verify
+from ._snapshot import validate_repo
 from .protocol import MAX_PACKET, validate_result, validate_task
 
 LEASE_SECONDS = 3600
@@ -80,6 +82,39 @@ def validate_admission(task: dict) -> None:
         raise ValueError("Expected a prepared OSS Sweep task ID")
 
 
+class RepositoryPaused(ValueError):
+    """Keep unfinished submissions in the client's outbox for a later retry."""
+
+
+def _migrate(db):
+    # Execute statements individually. executescript would commit the caller's lock.
+    db.execute("CREATE TABLE paused (repo TEXT COLLATE NOCASE PRIMARY KEY NOT NULL)")
+    db.execute(
+        "CREATE TABLE exclusions (task TEXT NOT NULL REFERENCES tasks(id), "
+        "name TEXT COLLATE NOCASE NOT NULL, until INTEGER, PRIMARY KEY(task,name))"
+    )
+    db.execute(
+        "CREATE TABLE reviews (task TEXT PRIMARY KEY NOT NULL REFERENCES tasks(id), "
+        "reviewer TEXT NOT NULL, verdict TEXT NOT NULL CHECK(verdict IN ('approved','rejected')), "
+        "reviewed INTEGER NOT NULL, report BLOB, CHECK((verdict='approved')=(report IS NOT NULL)))"
+    )
+    db.execute("PRAGMA user_version=2")
+
+
+def _name(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", value):
+        raise ValueError("Use a short pseudonym without spaces")
+
+
+def _paused(db, repo):
+    return db.execute("SELECT 1 FROM paused WHERE repo=?", (repo,)).fetchone() is not None
+
+
+def _require_active(db, repo):
+    if _paused(db, repo):
+        raise RepositoryPaused("Repository is paused")
+
+
 class Coordinator:
     def __init__(self, path):
         self.path = Path(path).absolute()
@@ -107,6 +142,8 @@ class Coordinator:
                 PRAGMA user_version = 1;
                 COMMIT;
             """)
+        with self._transaction():
+            pass
 
     @contextmanager
     def _transaction(self):
@@ -114,16 +151,15 @@ class Coordinator:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
-            if (
-                db.execute("PRAGMA application_id").fetchone()[0] != APP_ID
-                or db.execute("PRAGMA user_version").fetchone()[0] != 1
-            ):
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            if db.execute("PRAGMA application_id").fetchone()[0] != APP_ID or version not in (1, 2):
                 raise ValueError("Expected an initialized OSS Sweep Home database")
+            if version == 1:
+                _migrate(db)
             yield db
 
     def invite(self, name):
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", name):
-            raise ValueError("Use a short pseudonym without spaces")
+        _name(name)
         key = secrets.token_urlsafe(32)
         while key.startswith("sk-"):  # The desktop client reserves this prefix for provider keys.
             key = secrets.token_urlsafe(32)
@@ -147,12 +183,47 @@ class Coordinator:
                 (member["id"],),
             )
 
+    def pause(self, repo):
+        with self._transaction() as db:
+            db.execute("INSERT OR IGNORE INTO paused(repo) VALUES(?)", (validate_repo(repo),))
+
+    def resume(self, repo):
+        with self._transaction() as db:
+            if not db.execute("DELETE FROM paused WHERE repo=?", (validate_repo(repo),)).rowcount:
+                raise ValueError("Repository is not paused")
+
+    def status(self):
+        with self._transaction() as db:
+            return dict(
+                db.execute(
+                    """
+                    SELECT (SELECT count(*) FROM members WHERE revoked IS NULL) AS members,
+                           (SELECT count(*) FROM paused) AS paused_repositories,
+                           count(p.repo) AS paused_tasks,
+                           count(CASE WHEN p.repo IS NULL AND result IS NULL
+                                           AND (expires IS NULL OR expires<=:now) THEN 1 END) AS queued,
+                           count(CASE WHEN p.repo IS NULL AND result IS NULL
+                                           AND expires>:now THEN 1 END) AS leased,
+                           count(result) AS submitted,
+                           count(CASE WHEN p.repo IS NULL AND result IS NOT NULL
+                                           AND exported IS NULL THEN 1 END) AS awaiting_export,
+                           count(result)-count(r.verdict) AS pending,
+                           count(CASE WHEN r.verdict='approved' THEN 1 END) AS approved,
+                           count(CASE WHEN r.verdict='rejected' THEN 1 END) AS rejected
+                    FROM tasks t LEFT JOIN paused p ON p.repo=t.repo
+                                 LEFT JOIN reviews r ON r.task=t.id
+                    """,
+                    {"now": int(time.time())},
+                ).fetchone()
+            )
+
     def enqueue(self, task, *, consent, license_id):
         raw = _item(task)
         validate_admission(task)
         if consent is not True or task["license"] != license_id:
             raise ValueError("Confirm project consent and the exact supported SPDX license")
         with self._transaction() as db:
+            _require_active(db, task["repository"])
             return bool(
                 db.execute(
                     "INSERT INTO tasks(id,repo,task,consent_at) VALUES(?,?,?,?) "
@@ -164,29 +235,60 @@ class Coordinator:
     def request(self, key, endpoint, body):
         with self._transaction() as db:
             row = db.execute(
-                "SELECT id FROM members WHERE digest=? AND revoked IS NULL", (_digest(key),)
+                "SELECT id,name FROM members WHERE digest=? AND revoked IS NULL", (_digest(key),)
             ).fetchone()
             if not row:
                 raise PermissionError
             now = int(time.time())
             if endpoint == "/claim" and body.keys() == {"repository"}:
-                repo = body["repository"]
-                if not isinstance(repo, str) or not re.fullmatch(
-                    r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}", repo
-                ):
-                    raise ValueError("Expected owner/repo")
-                return _claim(db, row["id"], now, repo)
+                return _claim(db, row, now, validate_repo(body["repository"]))
+            if endpoint == "/release" and body.keys() == {"lease", "reason"}:
+                return _release(db, row, now, body["lease"], body["reason"])
             if endpoint == "/submit" and body.keys() == {"lease", "result"}:
                 return _submit(db, row["id"], now, body["lease"], body["result"])
             raise ValueError("Unexpected request")
+
+    def review(self, task_id, *, reviewer, verdict, report=None, regression=None):
+        _name(reviewer)
+        if verdict not in ("approved", "rejected"):
+            raise ValueError("Expected an approved or rejected verdict")
+        raw = None
+        if verdict == "approved":
+            if not report or not regression or Path(regression).suffix != ".py":
+                raise ValueError("Approval requires a verification report and a reviewer Python script")
+            raw = verify._read(Path(report), MAX_PACKET)
+            script = verify._read(Path(regression), verify._REGRESSION_LIMIT)
+        elif report is not None or regression is not None:
+            raise ValueError("Only approval accepts a verification report and script")
+        with self._transaction() as db:
+            row = db.execute(
+                "SELECT t.repo,t.task,t.result,m.name FROM tasks t JOIN members m ON m.id=t.member "
+                "WHERE t.id=? AND t.result IS NOT NULL AND t.exported IS NOT NULL",
+                (task_id,),
+            ).fetchone()
+            if not row:
+                raise ValueError("Select an exported proposal")
+            _require_active(db, row["repo"])
+            if reviewer.lower() == row["name"].lower():
+                raise ValueError("The participant cannot review their own proposal")
+            if raw is not None:
+                _check_report(row, raw, script)
+            if not db.execute(
+                "INSERT INTO reviews(task,reviewer,verdict,reviewed,report) VALUES(?,?,?,?,?) "
+                "ON CONFLICT(task) DO NOTHING",
+                (task_id, reviewer, verdict, int(time.time()), raw),
+            ).rowcount:
+                raise ValueError("A verdict is already recorded")
 
     def export(self, dest, *, all_results=False):
         with self._transaction() as db:
             dest.mkdir(mode=0o700)
             count = 0
             for row in db.execute(
-                "SELECT t.*,m.name FROM tasks t JOIN members m ON t.member=m.id "
-                "WHERE result IS NOT NULL AND (exported IS NULL OR ?)",
+                "SELECT t.*,m.name,r.verdict,r.reviewer,r.reviewed,r.report FROM tasks t "
+                "JOIN members m ON t.member=m.id LEFT JOIN reviews r ON r.task=t.id "
+                "WHERE result IS NOT NULL AND (exported IS NULL OR ?) "
+                "AND t.repo NOT IN (SELECT repo FROM paused)",
                 (all_results,),
             ):
                 task, result = _decode(row["task"]), _decode(row["result"])
@@ -199,44 +301,118 @@ class Coordinator:
                 (folder / "task.json").write_bytes(row["task"])
                 (folder / "result.json").write_bytes(row["result"])
                 (folder / "proposal.json").write_bytes(_encode(result["proposal"]))
-                (folder / "review.json").write_bytes(
-                    _encode(
-                        {
-                            "state": "pending_review",
-                            "participant": row["name"],
-                            "submitted": row["submitted"],
-                            "consent_at": row["consent_at"],
-                        }
-                    )
-                )
+                metadata = {
+                    "state": row["verdict"] or "pending_review",
+                    "participant": row["name"],
+                    "submitted": row["submitted"],
+                    "consent_at": row["consent_at"],
+                }
+                if row["verdict"]:
+                    metadata.update(reviewer=row["reviewer"], reviewed=row["reviewed"])
+                if row["report"] is not None:
+                    (folder / "report.json").write_bytes(row["report"])
+                    metadata["report_sha256"] = verify._hash(row["report"])
+                (folder / "review.json").write_bytes(_encode(metadata))
                 count += 1
             db.execute(
-                "UPDATE tasks SET exported=? WHERE result IS NOT NULL AND exported IS NULL",
+                "UPDATE tasks SET exported=? WHERE result IS NOT NULL AND exported IS NULL "
+                "AND repo NOT IN (SELECT repo FROM paused)",
                 (int(time.time()),),
             )
             return count
 
 
+def _check_report(row, raw, script):
+    """Match the current verifier format to the original, byte-exact export."""
+    report = _decode(raw)
+    if report.keys() != {
+        "verified",
+        "task_id",
+        "repository",
+        "base_sha",
+        "image",
+        "image_id",
+        "os",
+        "architecture",
+        "sha256",
+        "before",
+        "after",
+        "limitations",
+    }:
+        raise ValueError("Expected the complete verifier report")
+    if not script or b"\0" in script:
+        raise ValueError("Invalid reviewer script")
+    script.decode("utf-8")
+    task, result = _decode(row["task"]), _decode(row["result"])
+    before, after = verify._snapshots(task, result)
+    expected_hashes = {
+        "task": verify._hash(row["task"]),
+        "result": verify._hash(row["result"]),
+        "reviewer": verify._hash(script),
+        "before_snapshot": verify._hash(protocol.encode(before)),
+        "after_snapshot": verify._hash(protocol.encode(after)),
+    }
+    if (
+        report.get("verified") is not True
+        or report.get("task_id") != task["id"]
+        or report.get("repository") != task["repository"]
+        or report.get("base_sha") != task["base_sha"]
+        or report.get("sha256") != expected_hashes
+        or report.get("os") != "linux"
+        or report.get("architecture") not in ("amd64", "arm64")
+        or not isinstance(report.get("image"), str)
+        or not verify._IMAGE_REF.fullmatch(report["image"])
+        or not isinstance(report.get("image_id"), str)
+        or not verify._IMAGE_ID.fullmatch(report["image_id"])
+        or report.get("limitations") != verify._LIMITATIONS
+    ):
+        raise ValueError("Supply the successful verifier report for this exact export and script")
+    markers = set()
+    for phase, code in (("before", 1), ("after", 0)):
+        observed = report.get(phase)
+        marker = observed.get("expected_marker") if isinstance(observed, dict) else None
+        if not isinstance(marker, str) or not verify._MARKER.fullmatch(marker) or marker in markers:
+            raise ValueError("The verification report needs two distinct markers")
+        markers.add(marker)
+        # Compare JSON types strictly. Python equality would allow true as the exit code 1.
+        if _encode(observed) != _encode(
+            {
+                "state": "completed",
+                "exit_code": code,
+                "expected_exit_code": code,
+                "expected_marker": marker,
+                "marker_matched": True,
+                "verified": True,
+                "cleanup_completed": True,
+            }
+        ):
+            raise ValueError("The regression must fail before the edit and pass afterwards")
+
+
 def _claim(db, member, now, repo):
+    if _paused(db, repo):
+        return {"task": None}
     row = db.execute(
         "SELECT repo,task,lease FROM tasks WHERE member=? AND result IS NULL AND expires>?",
-        (member, now),
+        (member["id"], now),
     ).fetchone()
     if row:
         if row["repo"].lower() != repo.lower():
             return {"task": None}
         return {"task": _decode(row["task"]), "lease": row["lease"]}
     row = db.execute(
-        "SELECT id,task FROM tasks WHERE repo=? AND result IS NULL "
-        "AND (expires IS NULL OR expires<=?) ORDER BY rowid LIMIT 1",
-        (repo, now),
+        "SELECT id,task FROM tasks t WHERE repo=? AND result IS NULL "
+        "AND (expires IS NULL OR expires<=?) AND NOT EXISTS ("
+        "SELECT 1 FROM exclusions e WHERE e.task=t.id AND name=? AND (until IS NULL OR until>?)) "
+        "ORDER BY rowid LIMIT 1",
+        (repo, now, member["name"], now),
     ).fetchone()
     if not row:
         return {"task": None}
     lease = secrets.token_urlsafe(32)
     db.execute(
         "UPDATE tasks SET member=?,lease=?,expires=? WHERE id=?",
-        (member, lease, now + LEASE_SECONDS, row["id"]),
+        (member["id"], lease, now + LEASE_SECONDS, row["id"]),
     )
     return {"task": _decode(row["task"]), "lease": lease}
 
@@ -245,12 +421,32 @@ class LeaseConflict(Exception):
     pass
 
 
+def _release(db, member, now, lease, reason):
+    if not isinstance(lease, str) or reason not in ("seen", "budget", "stop"):
+        raise ValueError("Invalid release request")
+    row = db.execute(
+        "SELECT id FROM tasks WHERE member=? AND lease=? AND expires>? AND result IS NULL",
+        (member["id"], lease, now),
+    ).fetchone()
+    if not row:
+        raise LeaseConflict
+    if reason != "stop":
+        until = None if reason == "seen" else (now // 86400 + 1) * 86400
+        db.execute(
+            "INSERT INTO exclusions(task,name,until) VALUES(?,?,?) "
+            "ON CONFLICT(task,name) DO UPDATE SET until=excluded.until",
+            (row["id"], member["name"], until),
+        )
+    db.execute("UPDATE tasks SET member=NULL,lease=NULL,expires=NULL WHERE id=?", (row["id"],))
+    return {"released": True}
+
+
 def _submit(db, member, now, lease, result):
     if not isinstance(lease, str) or not isinstance(result, dict):
         raise ValueError("Invalid submission")
     raw = _item(result)
     row = db.execute(
-        "SELECT id,task,expires,result FROM tasks WHERE member=? AND lease=?", (member, lease)
+        "SELECT id,repo,task,expires,result FROM tasks WHERE member=? AND lease=?", (member, lease)
     ).fetchone()
     if not row:
         raise LeaseConflict
@@ -260,6 +456,7 @@ def _submit(db, member, now, lease, result):
     else:
         if row["expires"] <= now:
             raise LeaseConflict
+        _require_active(db, row["repo"])
         validate_result(_decode(row["task"]), result)
         db.execute("UPDATE tasks SET result=?,submitted=? WHERE id=?", (raw, now, row["id"]))
     return {"accepted": True}
@@ -291,7 +488,7 @@ class _Handler(BaseHTTPRequestHandler):
         h = self.headers
         if h.get_all("Host") != [f"127.0.0.1:{self.server.server_port}"] or "Origin" in h:
             return self.send_error(403)
-        if self.path not in ("/claim", "/submit"):
+        if self.path not in ("/claim", "/submit", "/release"):
             return self.send_error(404)
         auth = h.get_all("Authorization", [])
         token = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", auth[0]) if len(auth) == 1 else None
@@ -316,6 +513,8 @@ class _Handler(BaseHTTPRequestHandler):
             return self.send_error(401)
         except LeaseConflict:
             return self.send_error(409)
+        except RepositoryPaused:
+            return self.send_error(503)
         except (ValueError, RecursionError):
             return self.send_error(400)
         except sqlite3.Error:
@@ -342,6 +541,9 @@ def main(argv=None):
     parser.add_argument("--db", type=Path, required=True)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create a new local database")
+    commands.add_parser("status", help="Print aggregate queue and review counts as JSON")
+    for action in ("pause", "resume"):
+        commands.add_parser(action).add_argument("repository")
     for action in ("invite", "revoke"):
         commands.add_parser(action).add_argument("name")
     enqueue = commands.add_parser("enqueue")
@@ -358,11 +560,23 @@ def main(argv=None):
     export = commands.add_parser("export")
     export.add_argument("directory", type=Path)
     export.add_argument("--all", action="store_true", help="Include previously exported proposals")
+    review = commands.add_parser("review", help="Record an independent verdict for an exported task")
+    review.add_argument("task_id")
+    review.add_argument("--reviewer", required=True)
+    review.add_argument("--verdict", required=True, choices=("approved", "rejected"))
+    review.add_argument("--report", type=Path, help="Verifier JSON required for approval")
+    review.add_argument("--regression", type=Path, help="Reviewer Python script required for approval")
     args = parser.parse_args(argv)
     queue = Coordinator(args.db)
     try:
         if args.command == "init":
             queue.init()
+        elif args.command == "status":
+            print(json.dumps(queue.status(), sort_keys=True))
+        elif args.command == "pause":
+            queue.pause(args.repository)
+        elif args.command == "resume":
+            queue.resume(args.repository)
         elif args.command == "invite":
             print(queue.invite(args.name))
         elif args.command == "revoke":
@@ -375,6 +589,15 @@ def main(argv=None):
         elif args.command == "export":
             count = queue.export(args.directory, all_results=args.all)
             print(f"Exported {count} proposals for independent review")
+        elif args.command == "review":
+            queue.review(
+                args.task_id,
+                reviewer=args.reviewer,
+                verdict=args.verdict,
+                report=args.report,
+                regression=args.regression,
+            )
+            print(f"Recorded {args.verdict} verdict")
         elif args.command == "serve":
             if not 1 <= args.port <= 65535:
                 raise ValueError("Choose a TCP port from 1 through 65535")

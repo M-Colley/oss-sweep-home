@@ -2,6 +2,7 @@
 
 import sqlite3
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,6 +11,18 @@ _MAX_TOKENS = 2**63 - 1
 
 class LedgerError(ValueError):
     """A request the ledger cannot accept."""
+
+
+class LimitReached(LedgerError):
+    """The local profile cannot start this assignment within its limits."""
+
+
+@dataclass(frozen=True)
+class Today:
+    tokens: int
+    attempts: int
+    holds: int
+    halted: bool
 
 
 class OverageError(LedgerError):
@@ -88,8 +101,12 @@ class Ledger:
         daily_limit: int,
         session_id: str,
         session_limit: int,
+        *,
+        daily_jobs: int | None = None,
     ) -> None:
         """Persist the maximum charge before starting a task."""
+        if daily_jobs is not None:
+            _validate_tokens(daily_jobs, "Daily task limit", minimum=1)
         _validate_id(task_id, "Task ID")
         _validate_id(session_id, "Session ID")
         _validate_tokens(tokens, "Reservation", minimum=1)
@@ -104,11 +121,19 @@ class Ledger:
             if db.execute("SELECT 1 FROM reservations WHERE task_id = ?", (task_id,)).fetchone():
                 raise LedgerError("This task already has a reservation or charge.")
             day = _utc_day()
+            if (
+                daily_jobs is not None
+                and db.execute(
+                    "SELECT COUNT(*) FROM reservations WHERE reserved_day=?", (day,)
+                ).fetchone()[0]
+                >= daily_jobs
+            ):
+                raise LimitReached("Daily task limit reached.")
             daily, session = self._usage(db, day, session_id)
             if daily + tokens > daily_limit:
-                raise LedgerError("The reservation exceeds the daily token limit.")
+                raise LimitReached("The reservation exceeds the daily token limit.")
             if session + tokens > session_limit:
-                raise LedgerError("The reservation exceeds the session token limit.")
+                raise LimitReached("The reservation exceeds the session token limit.")
             db.execute(
                 """
                 INSERT INTO reservations(task_id, reserved_day, session_id, reserved_tokens)
@@ -147,6 +172,25 @@ class Ledger:
         with self._connection() as db:
             db.execute("BEGIN")
             return self._usage(db, _utc_day(), session_id)
+
+    def today(self) -> Today:
+        """All attempts on this profile count, including file and one-off sessions."""
+        with self._connection() as db:
+            db.execute("BEGIN")
+            halted = bool(
+                db.execute(
+                    "SELECT 1 FROM reservations WHERE used_tokens > reserved_tokens LIMIT 1"
+                ).fetchone()
+            )
+            tokens = attempts = holds = 0
+            for reserved, used in db.execute(
+                "SELECT reserved_tokens, used_tokens FROM reservations WHERE reserved_day=?",
+                (_utc_day(),),
+            ):
+                tokens += reserved if used is None else used
+                attempts += 1
+                holds += used is None
+            return Today(tokens, attempts, holds, halted)
 
     def seen(self, task_id: str) -> bool:
         """Return whether the task has ever been reserved."""

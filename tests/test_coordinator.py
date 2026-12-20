@@ -150,6 +150,102 @@ class CoordinatorTests(unittest.TestCase):
             client.submit(packet["lease"], sample_result())
         self.assertIsNone(client.claim(self.task["repository"]))
 
+    def test_release_seen_survives_reissue_without_blocking_others(self):
+        self.enqueue()
+        second = dict(self.task, objective="Check a second issue")
+        second["id"] = task_id(second)
+        self.enqueue(second)
+        first = self.queue.request(self.key, "/claim", self.claim)
+        body = {"lease": first["lease"], "reason": "seen"}
+        self.assertEqual(self.queue.request(self.key, "/release", body), {"released": True})
+        self.queue.revoke("ada")
+        new_key = self.queue.invite("ADA")
+        reopened = c.Coordinator(self.path)
+        self.assertEqual(reopened.request(new_key, "/claim", self.claim)["task"], second)
+        self.assertEqual(
+            reopened.request(self.queue.invite("bob"), "/claim", self.claim)["task"], self.task
+        )
+
+    def test_release_budget_until_next_utc_day_and_stop_immediate(self):
+        self.enqueue()
+        with patch.object(c.time, "time", return_value=86399):
+            lease = self.queue.request(self.key, "/claim", self.claim)["lease"]
+            self.queue.request(self.key, "/release", {"lease": lease, "reason": "budget"})
+            self.assertIsNone(self.queue.request(self.key, "/claim", self.claim)["task"])
+            other = self.queue.invite("other")
+            reassigned = self.queue.request(other, "/claim", self.claim)
+            self.assertEqual(reassigned["task"], self.task)
+            self.queue.request(other, "/release", {"lease": reassigned["lease"], "reason": "stop"})
+        with patch.object(c.time, "time", return_value=86400):
+            next_lease = self.queue.request(self.key, "/claim", self.claim)["lease"]
+            self.assertNotEqual(next_lease, lease)
+            self.queue.request(self.key, "/release", {"lease": next_lease, "reason": "stop"})
+            self.assertEqual(self.queue.request(self.key, "/claim", self.claim)["task"], self.task)
+
+    def test_release_owner_expiry_completion_and_malformed_requests_over_http(self):
+        self.enqueue()
+        self.start_server()
+        other = self.queue.invite("other")
+        with patch.object(c.time, "time", return_value=123):
+            lease = self.post("/claim", self.claim)[1]["lease"]
+            body = {"lease": lease, "reason": "stop"}
+            self.assertEqual(self.post("/release", body, Authorization="Bearer " + other)[0], 409)
+            self.assertEqual(self.post("/release", body, Authorization="Bearer " + "x" * 43)[0], 401)
+            for bad in (
+                {"lease": lease},
+                {**body, "extra": 1},
+                {**body, "reason": "unknown"},
+                {**body, "lease": []},
+            ):
+                self.assertEqual(self.post("/release", bad)[0], 400)
+            self.assertEqual(self.post("/release", body), (200, {"released": True}))
+            self.assertEqual(self.post("/release", body)[0], 409)
+            self.assertEqual(self.post("/submit", {"lease": lease, "result": sample_result()})[0], 409)
+            body["lease"] = self.post("/claim", self.claim)[1]["lease"]
+        with patch.object(c.time, "time", return_value=123 + c.LEASE_SECONDS):
+            self.assertEqual(self.post("/release", body)[0], 409)
+            body["lease"] = self.post("/claim", self.claim)[1]["lease"]
+            payload = {"lease": body["lease"], "result": sample_result()}
+            self.assertEqual(self.post("/submit", payload)[0], 200)
+            self.assertEqual(self.post("/release", body)[0], 409)
+            self.queue.revoke("ada")
+            self.assertEqual(self.post("/release", body)[0], 401)
+
+    def test_pause_blocks_claim_and_holds_active_submission_until_resume(self):
+        self.enqueue()
+        self.start_server()
+        repo = self.claim["repository"]
+        lease = self.post("/claim", self.claim)[1]["lease"]
+        payload = {"lease": lease, "result": sample_result()}
+        self.queue.pause(repo.upper())
+        self.assertEqual(self.post("/claim", self.claim), (200, {"task": None}))
+        self.assertEqual(self.post("/submit", payload)[0], 503)
+        self.assertEqual(self.queue.status()["submitted"], 0)
+        self.queue.resume(repo)
+        self.assertEqual(self.post("/claim", self.claim)[1]["lease"], lease)
+        self.assertEqual(self.post("/submit", payload)[0], 200)
+        self.queue.pause(repo)
+        self.assertEqual(self.post("/submit", payload)[0], 200)
+        self.assertEqual(self.queue.status()["submitted"], 1)
+
+    def test_pause_does_not_extend_lease_or_prevent_release(self):
+        self.enqueue()
+        repo = self.claim["repository"]
+        with patch.object(c.time, "time", return_value=1):
+            lease = self.queue.request(self.key, "/claim", self.claim)["lease"]
+            self.queue.pause(repo)
+            self.queue.request(self.key, "/release", {"lease": lease, "reason": "seen"})
+            self.queue.resume(repo)
+            self.assertIsNone(self.queue.request(self.key, "/claim", self.claim)["task"])
+            other = self.queue.invite("other")
+            lease = self.queue.request(other, "/claim", self.claim)["lease"]
+            self.queue.pause(repo)
+        with patch.object(c.time, "time", return_value=1 + c.LEASE_SECONDS):
+            with self.assertRaises(c.LeaseConflict):
+                self.queue.request(other, "/submit", {"lease": lease, "result": sample_result()})
+            self.queue.resume(repo)
+            self.assertEqual(self.queue.status()["queued"], 1)
+
     def test_http_rejects_invalid_requests_without_logging_secrets(self):
         self.enqueue()
         self.start_server()

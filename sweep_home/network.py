@@ -17,6 +17,10 @@ class TransportError(ValueError):
     """Safe to show to volunteers. Never includes a response body."""
 
 
+class Unavailable(TransportError):
+    """Retryable only outside a generation request."""
+
+
 class SubmissionConflict(TransportError):
     """The coordinator rejected a proposal for this lease."""
 
@@ -48,7 +52,7 @@ def post(base, path, key, payload):
             headers={
                 "Content-Type": "application/json",
                 "Authorization": "Bearer " + key,
-                "User-Agent": "oss-sweep-home/0.2",
+                "User-Agent": "oss-sweep-home/0.3",
                 "Accept": "application/json",
                 "Connection": "close",
             },
@@ -61,7 +65,10 @@ def post(base, path, key, payload):
                 )
             if response.status != 200:
                 name = "OpenAI" if base == OPENAI else "Coordinator"
-                raise TransportError(f"{name} returned HTTP {response.status}. Session paused.")
+                error = (
+                    Unavailable if response.status in (408, 429, 500, 502, 503, 504) else TransportError
+                )
+                raise error(f"{name} returned HTTP {response.status}. Session paused.")
             raw = response.read(MAX_RESPONSE + 1)
             if len(raw) > MAX_RESPONSE:
                 raise TransportError("Response exceeded the local size limit.")
@@ -71,7 +78,9 @@ def post(base, path, key, payload):
             return data
     except TransportError:
         raise
-    except (HTTPException, OSError, ValueError, RecursionError, OverflowError):
+    except (HTTPException, OSError):
+        raise Unavailable("Connection interrupted.") from None
+    except (ValueError, RecursionError, OverflowError):
         raise TransportError(
             "Network or response error. Session paused without automatic retry."
         ) from None
@@ -97,6 +106,13 @@ class Team:
         ):
             raise ValueError("Invalid assignment.")
         return packet
+
+    def release(self, lease, reason):
+        if reason not in ("stop", "seen", "budget"):
+            raise ValueError("Invalid reason for returning an assignment.")
+        ack = post(self.url, "/release", self._invite, {"lease": lease, "reason": reason})
+        if set(ack) != {"released"} or ack["released"] is not True:
+            raise TransportError("Coordinator did not confirm the release.")
 
     def submit(self, lease, result):
         if (

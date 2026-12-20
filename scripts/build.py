@@ -55,7 +55,7 @@ def main() -> int:
             check=True,
         )
         executable = dist / executable_name
-        for smoke in ("--demo", "--smoke-gui"):
+        for smoke in ("--demo", "--trial", "--smoke-gui"):
             print(f"Testing {executable_name} {smoke}", flush=True)
             subprocess.run([str(executable), smoke], cwd=work, check=True, timeout=60)
 
