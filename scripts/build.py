@@ -61,7 +61,8 @@ def archive_mac(work, bundle, archive, arch):
     app = restored / bundle.name
     run("/usr/bin/codesign", "--verify", "--strict", "--deep", "--verbose=2", app, cwd=work)
     binary = app / "Contents" / "MacOS" / MAC_APP
-    run("/usr/bin/lipo", "-verify_arch", arch, binary, cwd=work)
+    # lipo treats all arguments following -verify_arch as architecture names.
+    run("/usr/bin/lipo", binary, "-verify_arch", arch, cwd=work)
     return binary
 
 
