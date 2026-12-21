@@ -52,7 +52,7 @@ def post(base, path, key, payload):
             headers={
                 "Content-Type": "application/json",
                 "Authorization": "Bearer " + key,
-                "User-Agent": "oss-sweep-home/0.3",
+                "User-Agent": "oss-sweep-home/0.4",
                 "Accept": "application/json",
                 "Connection": "close",
             },

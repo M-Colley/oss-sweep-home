@@ -8,6 +8,8 @@ import time
 from ctypes import wintypes
 from pathlib import Path
 
+from .mac_resources import Darwin
+
 _PROC = Path("/proc")
 _POWER_SUPPLIES = Path("/sys/class/power_supply")
 _MIB = 1024**2
@@ -178,7 +180,7 @@ def _probe(backend, name):
         return None
     try:
         return getattr(backend, name)()
-    except (OSError, ValueError, subprocess.SubprocessError):
+    except (AttributeError, OSError, ValueError, subprocess.SubprocessError):
         return None
 
 
@@ -212,6 +214,8 @@ class Gates:
                     pass
             elif sys.platform == "linux":
                 self._backend = _Linux()
+            elif sys.platform == "darwin":
+                self._backend = Darwin()
 
     def _cpu_block(self):
         now = time.monotonic()

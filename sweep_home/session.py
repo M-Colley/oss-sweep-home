@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import sqlite3
+import sys
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +30,16 @@ from .protocol import build_result, encode, validate_result
 def state_root():
     if os.name == "nt":
         return Path(os.environ["LOCALAPPDATA"]) / "OSS Sweep Home"
-    return Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "oss-sweep-home"
+    legacy = (
+        Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "oss-sweep-home"
+    )
+    if sys.platform == "darwin":
+        # Preserve the ledger for people who ran earlier versions from source.
+        current = Path.home() / "Library" / "Application Support" / "OSS Sweep Home"
+        if not current.exists() and (legacy / "budget.sqlite3").is_file():
+            return legacy
+        return current
+    return legacy
 
 
 @dataclass(frozen=True)

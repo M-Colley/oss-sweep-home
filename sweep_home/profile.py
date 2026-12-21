@@ -89,8 +89,8 @@ def _atomic(path, content):
 
 @contextmanager
 def _locked(root):
-    if sys.platform not in {"win32", "linux"}:
-        raise ProfileError("Saved volunteer profiles require Windows or Linux.")
+    if sys.platform not in {"win32", "linux", "darwin"}:
+        raise ProfileError("Saved volunteer profiles require Windows, Linux or macOS.")
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (root / "volunteer-profile.lock").open("a+b") as lock:
         # Closing the descriptor releases the lock, including after a crash.
@@ -214,6 +214,10 @@ def _linux_credential(action, identifier, value):
 
 
 def _credential(action, identifier, value=None):
+    if sys.platform == "darwin":
+        from . import mac_profile
+
+        return mac_profile.credential(action, identifier, value)
     backend = _windows_credential if sys.platform == "win32" else _linux_credential
     return backend(action, identifier, value)
 
@@ -245,12 +249,16 @@ def _desktop_value(args):
     ).encode()
 
 
-def _startup_value(args):
+def _startup_value(args, identifier):
     if sys.platform == "win32":
         command = subprocess.list2cmdline(args)
         if len(command) > 259 or not command.isprintable():
             raise ProfileError("Move the application to a shorter path to launch it at sign-in.")
         return command
+    if sys.platform == "darwin":
+        from . import mac_profile
+
+        return mac_profile.startup_value(identifier, args)
     return _desktop_value(args)
 
 
@@ -262,6 +270,10 @@ def _desktop_path(identifier):
 
 
 def _read_startup(identifier):
+    if sys.platform == "darwin":
+        from . import mac_profile
+
+        return mac_profile.read_startup(identifier)
     if sys.platform == "win32":
         import winreg
 
@@ -287,6 +299,11 @@ def _read_startup(identifier):
 
 
 def _write_startup(identifier, value):
+    if sys.platform == "darwin":
+        from . import mac_profile
+
+        mac_profile.write_startup(identifier, value)
+        return
     if sys.platform == "win32":
         import winreg
 
@@ -319,8 +336,8 @@ def save(root: Path, settings: dict, invite: str, *, autostart: bool) -> None:
     values = _settings(settings, invite, autostart=autostart)
     raw = _encoded(values)
     secret = f"{hashlib.sha256(raw).hexdigest()}:{invite}"
-    startup = _startup_value(_launch_args()) if autostart else None
     identifier = _identifier(root)
+    startup = _startup_value(_launch_args(), identifier) if autostart else None
     try:
         with _locked(root):
             old_secret = _credential("lookup", identifier)

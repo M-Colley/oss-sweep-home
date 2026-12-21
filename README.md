@@ -2,9 +2,9 @@
 
 [![Test and package](https://github.com/M-Colley/oss-sweep-home/actions/workflows/ci.yml/badge.svg)](https://github.com/M-Colley/oss-sweep-home/actions/workflows/ci.yml)
 
-Volunteer an idle Windows or Linux PC for one approved open source project. Use a local model, contribute a limited number of API tokens or run a regression test. A coordinator assigns one documented problem at a time. A separate reviewer checks the proposed fix before anyone contacts the maintainer.
+Volunteer an idle Windows, Linux or macOS computer for one approved open source project. Use a local model, contribute a limited number of API tokens or run a regression test. A coordinator assigns one documented problem at a time. A separate reviewer checks the proposed fix before anyone contacts the maintainer.
 
-**[Download the desktop pilot for Windows or Linux](https://github.com/M-Colley/oss-sweep-home/releases/latest)** · [Run a team](COORDINATOR.md) · [Verify a fix](VERIFY.md)
+**[Download for Windows, Linux or macOS](https://github.com/M-Colley/oss-sweep-home/releases/latest)** · [Run a team](COORDINATOR.md) · [Verify a fix](VERIFY.md)
 
 ## Volunteer automatically
 
@@ -16,7 +16,7 @@ You can also open a downloaded JSON task on its own or run a finite team session
 
 ## Try it
 
-1. Download the x64 executable and its matching SHA-256 file. On Windows, check `Get-FileHash .\OSS-Sweep-Home.exe` against the digest. On Linux, run `sha256sum -c OSS-Sweep-Home.sha256` and `chmod +x OSS-Sweep-Home`. The pilot executables are unsigned. Use source if you prefer to inspect and build it.
+1. On a Mac, [choose the Apple silicon or Intel ZIP](MACOS.md). For Windows and Linux, download the x64 executable and its matching SHA-256 file. On Windows, check `Get-FileHash .\OSS-Sweep-Home.exe` against the digest. On Linux, run `sha256sum -c OSS-Sweep-Home.sha256` and `chmod +x OSS-Sweep-Home`. Windows and Linux builds are unsigned. The Mac app has an ad hoc signature and lacks Apple notarization. Use source if you prefer to inspect and build it.
 2. Open **Try a fix**. The example shows how the last item disappears when eleven items fill pages of ten. The app generates a diff from a fixed edit and checks every removed line. This step costs zero tokens.
 3. Choose **Verify** to execute the example with Docker. Follow [the image setup](VERIFY.md). Choose **Test built-in example** and save a new JSON report. A passing report requires the expected failure on the original and the expected success on the patch. A setup error or an unrelated exception fails the check.
 
@@ -76,7 +76,7 @@ The client supports small edits to one existing LF-terminated text file in a bou
 
 In team mode the invitation goes to your chosen coordinator. In local inference mode the client contacts a model on 127.0.0.1. Your API key goes only to the fixed OpenAI API origin. In hosted mode the client sends issue context and source to OpenAI with response storage disabled for generation. Review [provider data controls](https://developers.openai.com/api/docs/guides/your-data) before participating. The coordinator receives the proposed diff, summary, risks and task identifiers. It can associate proposals with your invitation and observe your connection address. Share only tasks cleared for public redistribution.
 
-The app keeps local state in `%LOCALAPPDATA%\OSS Sweep Home` on Windows or `$XDG_STATE_HOME/oss-sweep-home` on Linux, defaulting to `~/.local/state/oss-sweep-home`. Keep this directory private. It contains token reservations and an outbox for undelivered proposals. Provider keys remain in memory. An optional [local profile](PROFILE.md) keeps the coordinator invitation in the OS credential store.
+The app keeps local state in `%LOCALAPPDATA%\OSS Sweep Home` on Windows, `~/Library/Application Support/OSS Sweep Home` on macOS, or `$XDG_STATE_HOME/oss-sweep-home` on Linux, defaulting to `~/.local/state/oss-sweep-home`. Keep this directory private. It contains token reservations and an outbox for undelivered proposals. Provider keys remain in memory. An optional [local profile](PROFILE.md) keeps the coordinator invitation in the OS credential store.
 
 After an interrupted delivery, rejoin with the same invitation and repository. The client tries the saved submission before spending again. An expired result moves to local quarantine for review. A task with an uncertain model response stays charged and cannot run again on the same ledger. Ask the operator to reconcile it. Stop the session and revoke the invitation to leave a team.
 
@@ -90,6 +90,6 @@ python -m sweep_home --demo
 python -m unittest discover -s tests -v
 ```
 
-The Docker and local model integration cases are opt-in. Linux CI runs the Docker cases with a pinned image. The local model test requires a running server. Build on each target OS in a clean environment with `python -m pip install -r build-requirements.txt` and `python scripts/build.py --output dist`. The build exercises the packaged demo and desktop startup. Linux needs a graphical display or Xvfb.
+The Docker and local model integration cases are opt-in. Linux CI runs the Docker cases with a pinned image. The local model test requires a running server. Build on each target OS in a clean environment with `python -m pip install -r build-requirements.txt` and `python scripts/build.py --output dist`. The build exercises the packaged demo, volunteer trial and desktop startup. [Mac build instructions](MACOS.md) cover the native toolchain. Linux needs a graphical display or Xvfb.
 
 [OSS Sweep](https://github.com/M-Colley/oss-sweep) supplies the task and proposal format. The MIT-licensed text validators are extracted from [a pinned revision](https://github.com/M-Colley/oss-sweep/tree/acacb224574f2316710cf6e99427354e2bd8deb3) using `python scripts/snapshot_validators.py ../oss-sweep` and formatted with Ruff. See [its license](OSS-SWEEP-LICENSE) and [this project's MIT license](LICENSE).

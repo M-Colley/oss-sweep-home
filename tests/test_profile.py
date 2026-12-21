@@ -21,6 +21,7 @@ SETTINGS = {
     "max_cpu_percent": 20,
     "min_free_mb": 1024,
 }
+LAUNCH_ARGS = [sys.executable, "--resume"]
 
 
 class ProfileTests(unittest.TestCase):
@@ -56,7 +57,7 @@ class ProfileTests(unittest.TestCase):
         self.assertNotIn(INVITE.encode(), self.file.read_bytes())
         self.assertEqual(self.startup, {})
 
-        with patch.object(profile, "_launch_args", return_value=["app", "--resume"]):
+        with patch.object(profile, "_launch_args", return_value=LAUNCH_ARGS):
             profile.save(self.root, SETTINGS, INVITE, autostart=True)
         self.assertTrue(profile.load(self.root)[0]["autostart"])
         command = next(iter(self.startup.values()))
@@ -105,7 +106,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_credential_failure_does_not_save_profile_or_register_login(self):
         with (
-            patch.object(profile, "_launch_args", return_value=["app", "--resume"]),
+            patch.object(profile, "_launch_args", return_value=LAUNCH_ARGS),
             patch.object(profile, "_credential", side_effect=profile.ProfileError("locked keyring")),
             self.assertRaisesRegex(profile.ProfileError, "locked keyring"),
         ):
@@ -117,7 +118,7 @@ class ProfileTests(unittest.TestCase):
         profile.save(self.root, SETTINGS, INVITE, autostart=False)
         previous = profile.load(self.root)
         with (
-            patch.object(profile, "_launch_args", return_value=["app", "--resume"]),
+            patch.object(profile, "_launch_args", return_value=LAUNCH_ARGS),
             patch.object(profile, "_write_startup", side_effect=OSError("registration denied")),
             self.assertRaises(profile.ProfileError),
         ):
@@ -127,7 +128,7 @@ class ProfileTests(unittest.TestCase):
 
     def test_failed_profile_write_rolls_back_new_secret_and_login_registration(self):
         with (
-            patch.object(profile, "_launch_args", return_value=["app", "--resume"]),
+            patch.object(profile, "_launch_args", return_value=LAUNCH_ARGS),
             patch.object(profile, "_atomic", side_effect=OSError("disk full")),
             self.assertRaises(profile.ProfileError),
         ):
@@ -137,7 +138,7 @@ class ProfileTests(unittest.TestCase):
         self.assertFalse(self.startup)
 
     def test_forget_removes_settings_login_and_credential(self):
-        with patch.object(profile, "_launch_args", return_value=["app", "--resume"]):
+        with patch.object(profile, "_launch_args", return_value=LAUNCH_ARGS):
             profile.save(self.root, SETTINGS, INVITE, autostart=True)
         profile.forget(self.root)
         profile.forget(self.root)

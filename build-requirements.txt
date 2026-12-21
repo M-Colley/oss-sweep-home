@@ -1,4 +1,5 @@
 altgraph==0.17.5
+macholib==1.16.4; sys_platform == "darwin"
 packaging==26.4
 pefile==2024.8.26; sys_platform == "win32"
 PyInstaller==6.22.3

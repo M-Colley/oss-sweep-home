@@ -4,7 +4,7 @@ OSS Sweep Home uses a SETI@home-style work queue for software fixes. You choose 
 
 ## Try the queue
 
-[Download the Windows or Linux x64 build](https://github.com/M-Colley/oss-sweep-home/releases/latest). Compare its SHA-256 digest with the matching checksum and keep the app in a stable location. Both binaries are unsigned. On Linux run `chmod +x OSS-Sweep-Home`.
+On macOS, [choose the right Mac build](MACOS.md). On Windows and Linux, [download the x64 build](https://github.com/M-Colley/oss-sweep-home/releases/latest). Compare its SHA-256 digest with the matching checksum and keep the app in a stable location. Both binaries are unsigned. On Linux run `chmod +x OSS-Sweep-Home`.
 
 Choose **Volunteer** and **Run local trial**. Home starts a temporary coordinator on this machine. A worker checks the empty queue, retrieves a synthetic assignment, generates a fixed edit, delivers it and observes its one-task limit. This trial uses no model, internet or invitation. Its temporary files disappear at the end. Use **Verify** and **Test built-in example** to [execute the regression in separate Docker containers](VERIFY.md) on a dedicated test machine.
 

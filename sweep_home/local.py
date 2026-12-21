@@ -46,7 +46,7 @@ def _post(path, payload, *, timeout):
                 "Accept": "application/json",
                 "Accept-Encoding": "identity",
                 "Connection": "close",
-                "User-Agent": "oss-sweep-home/0.3",
+                "User-Agent": "oss-sweep-home/0.4",
             },
         )
         with connection.getresponse() as response:

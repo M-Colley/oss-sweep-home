@@ -5,7 +5,7 @@ import tkinter as tk
 from pathlib import Path
 from queue import Empty, SimpleQueue
 from threading import Event, Thread
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font, messagebox, ttk
 
 from . import packages, protocol, verify
 from .ledger import Ledger
@@ -29,7 +29,16 @@ class Window(VolunteerPanel):
         root.title("OSS Sweep Home")
         root.configure(bg=PAPER)
         root.minsize(640, 520)
-        self.font = "Segoe UI" if root.tk.call("tk", "windowingsystem") == "win32" else "DejaVu Sans"
+        system = root.tk.call("tk", "windowingsystem")
+        self.mac = system == "aqua"
+        self.font = (
+            font.nametofont("TkDefaultFont").actual("family")
+            if self.mac
+            else ("Segoe UI" if system == "win32" else "DejaVu Sans")
+        )
+        if self.mac:
+            root.createcommand("tk::mac::Quit", self.close)
+            root.bind("<MouseWheel>", self.scroll)
         self.closing = False
         self.events = SimpleQueue()
         self.stop = Event()
@@ -74,13 +83,17 @@ class Window(VolunteerPanel):
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.example()
 
+    def scroll(self, event):
+        if self.body.winfo_reqheight() > self.canvas.winfo_height():
+            self.canvas.yview_scroll(-int(event.delta), "units")
+
     def label(self, p, text, size=10, color=INK, bold=False):
         return tk.Label(
             p,
             text=text,
             bg=p["bg"],
             fg=color,
-            font=(self.font, size, "bold" if bold else "normal"),
+            font=(self.font, size + 2 if self.mac else size, "bold" if bold else "normal"),
             justify="left",
             anchor="w",
             wraplength=585,
@@ -88,6 +101,8 @@ class Window(VolunteerPanel):
         )
 
     def button(self, p, name, cmd, primary=True):
+        if self.mac:
+            return ttk.Button(p, text=name, command=cmd, default="active" if primary else "normal")
         return tk.Button(
             p,
             text=name,
@@ -108,7 +123,10 @@ class Window(VolunteerPanel):
         if self.busy:
             return False
         for i, b in enumerate(self.nav):
-            b.configure(bg=PALE if index == i else WHITE, fg=TEAL if index == i else INK)
+            if self.mac:
+                b.configure(default="active" if index == i else "normal")
+            else:
+                b.configure(bg=PALE if index == i else WHITE, fg=TEAL if index == i else INK)
         for child in self.body.winfo_children():
             child.destroy()
         self.extra_controls = []
