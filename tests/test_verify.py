@@ -1,14 +1,15 @@
 import json
 import os
+import socket
 import sys
 from contextlib import redirect_stdout
 from hashlib import sha1, sha256
-from io import StringIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from unittest import TestCase, skipUnless
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from sweep_home import coordinator, protocol, trial, verify
 from sweep_home.resources import Gates
@@ -50,6 +51,132 @@ class SnapshotTests(TestCase):
         with patch.object(verify, "_docker_host") as docker, self.assertRaises(ValueError):
             verify.verify(task, result, REVIEWER)
         docker.assert_not_called()
+
+
+class DockerDesktopTests(TestCase):
+    @skipUnless(sys.platform in ("darwin", "linux"), "Requires POSIX executable and socket paths")
+    def test_user_cli_and_local_socket_without_system_symlinks(self):
+        # Keep the temporary socket path shorter than the macOS Unix address limit.
+        with TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as endpoint:
+            home = Path(directory)
+            cli = home / ".docker/bin/docker"
+            cli.parent.mkdir(parents=True)
+            cli.touch(mode=0o700)
+            path = home / ".docker/run/docker.sock"
+            path.parent.mkdir()
+            endpoint.bind(str(path))
+            responses = [
+                verify._Execution("completed", 0, raw.encode())
+                for raw in ("desktop-linux", f"unix://{path}")
+            ]
+            with (
+                patch.object(verify.sys, "platform", "darwin"),
+                patch.object(Path, "home", return_value=home),
+                patch.object(verify, "_bounded_process", side_effect=responses),
+            ):
+                if not Path("/Applications/Docker.app/Contents/Resources/bin/docker").exists():
+                    self.assertEqual(verify._docker_cli(), str(cli))
+                self.assertEqual(verify._docker_host(), f"unix://{path}")
+
+    def test_finder_launch_uses_docker_app_and_user_socket_for_the_whole_run(self):
+        executable = "/Applications/Docker.app/Contents/Resources/bin/docker"
+        host = "unix:///Users/Volunteer Mac/.docker/run/docker.sock"
+        commands = []
+        phases = iter(((1, b"EXPECTED-FAIL\n"), (0, b"EXPECTED-PASS\n")))
+
+        def fake_process(command, **kwargs):
+            commands.append(command)
+            code, out = 0, b""
+            if command[1:3] == ["context", "show"]:
+                out = b"desktop-linux\n"
+            elif command[1:3] == ["context", "inspect"]:
+                self.assertEqual(command[-1], "desktop-linux")
+                out = (host + "\n").encode()
+            else:
+                self.assertEqual(command[1], "--config")
+                self.assertEqual(list(Path(command[2]).iterdir()), [])
+                self.assertEqual(command[3:5], ["--host", host])
+                if command[5] == "image":
+                    out = f"{IMAGE_ID} linux arm64\n".encode()
+                elif command[5] == "start":
+                    code, out = next(phases)
+            return verify._Execution("completed", code, out)
+
+        with (
+            patch.object(verify.sys, "platform", "darwin"),
+            patch.dict(os.environ, {"PATH": "/usr/bin:/bin"}),
+            patch.object(verify.shutil, "which", return_value=executable) as which,
+            patch.object(Path, "is_socket", return_value=True) as socket,
+            patch.object(verify, "_bounded_process", side_effect=fake_process),
+        ):
+            report = verify.verify(protocol.sample_task(), protocol.sample_result(), REVIEWER)
+        which.assert_called_once()
+        search = which.call_args.kwargs["path"].split(os.pathsep)
+        self.assertIn("/Applications/Docker.app/Contents/Resources/bin", search)
+        self.assertIn(str(Path.home() / ".docker" / "bin"), search)
+        self.assertIn("/usr/local/bin", search)
+        socket.assert_called_once()
+        self.assertEqual(len(commands), 9)
+        self.assertTrue(all(c[0] == executable for c in commands))
+        self.assertEqual(report["architecture"], "arm64")
+        self.assertTrue(report["verified"])
+
+    def test_macos_rejects_missing_socket_and_nonlocal_contexts(self):
+        for endpoint in (
+            "unix:///var/run/docker.sock",
+            "unix://server/var/run/docker.sock",
+            "unix:///tmp/socket\nunexpected",
+            "unix:///tmp/socket?address=remote",
+            "tcp://localhost:2375",
+            "ssh://example.org",
+            "npipe:////./pipe/docker_engine",
+        ):
+            responses = [
+                verify._Execution("completed", 0, raw.encode()) for raw in ("desktop-linux", endpoint)
+            ]
+            with (
+                self.subTest(endpoint=endpoint),
+                patch.object(verify.sys, "platform", "darwin"),
+                patch.object(Path, "is_socket", return_value=False) as socket,
+                patch.object(verify, "_bounded_process", side_effect=responses) as run,
+                self.assertRaises(verify.VerifyError),
+            ):
+                verify._docker_host("/Applications/Docker.app/Contents/Resources/bin/docker")
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(socket.call_count, int(endpoint == "unix:///var/run/docker.sock"))
+
+    def test_windows_pipe_and_linux_socket_stay_supported(self):
+        for platform, host in (
+            ("win32", "npipe:////./pipe/dockerDesktopLinuxEngine"),
+            ("linux", "unix:///var/run/docker.sock"),
+        ):
+            responses = [verify._Execution("completed", 0, raw.encode()) for raw in ("default", host)]
+            with (
+                self.subTest(platform=platform),
+                patch.object(verify.sys, "platform", platform),
+                patch.object(verify, "_bounded_process", side_effect=responses),
+            ):
+                self.assertEqual(verify._docker_host(), host)
+
+    def test_explicit_host_ignores_docker_credentials_and_platform_override(self):
+        overrides = {
+            "DOCKER_AUTH_CONFIG": "private",
+            "DOCKER_CONTEXT": "other",
+            "DOCKER_DEFAULT_PLATFORM": "linux/amd64",
+            "DOCKER_HOST": "tcp://example.org:2375",
+            "DOCKER_CONFIG": "/private",
+            "DOCKER_CUSTOM_HEADERS": "private",
+        }
+        process = Mock(returncode=0, stdin=BytesIO(), stdout=BytesIO(), stderr=BytesIO())
+        process.poll.return_value = 0
+        with (
+            patch.dict(os.environ, overrides),
+            patch.object(verify.subprocess, "Popen", return_value=process) as run,
+        ):
+            verify._bounded_process(
+                ["docker", "--config", "clean", "--host", "unix:///tmp/docker.sock", "image", "inspect"]
+            )
+        self.assertTrue(overrides.keys().isdisjoint(run.call_args.kwargs["env"]))
 
 
 class PhaseTests(TestCase):

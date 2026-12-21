@@ -5,7 +5,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -87,14 +89,9 @@ def _bounded_process(command, *, payload=b"", timeout=15):
     try:
         env = os.environ.copy()
         if "--host" in command[:5]:
-            for key in (
-                "DOCKER_CONTEXT",
-                "DOCKER_HOST",
-                "DOCKER_TLS",
-                "DOCKER_TLS_VERIFY",
-                "DOCKER_CERT_PATH",
-            ):
-                env.pop(key, None)
+            # Use only the selected local endpoint and clean --config directory.
+            # Ignore inherited platform overrides, credentials and custom headers.
+            env = {key: value for key, value in env.items() if not key.startswith("DOCKER_")}
         process = subprocess.Popen(
             command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env
         )
@@ -144,23 +141,45 @@ def _bounded_process(command, *, payload=b"", timeout=15):
     return _Execution(state, process.returncode, bytes(output))
 
 
-def _docker_host():
-    current = _bounded_process(["docker", "context", "show"])
+def _docker_cli():
+    if sys.platform == "darwin":
+        # A Finder launch may have a shorter PATH than the user's login shell.
+        search = os.pathsep.join(
+            (
+                "/Applications/Docker.app/Contents/Resources/bin",
+                str(Path.home() / ".docker" / "bin"),
+                "/usr/local/bin",
+                "/opt/homebrew/bin",
+            )
+        )
+        return shutil.which("docker", path=search) or "docker"
+    return "docker"
+
+
+def _docker_host(cli=None):
+    cli = cli or _docker_cli()
+    current = _bounded_process([cli, "context", "show"])
     if current.state != "completed" or current.code != 0:
         raise VerifyError("Docker did not report its current context.")
     name = current.stdout.decode("utf-8", "replace").strip()
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name):
         raise VerifyError("Docker did not identify a usable context.")
     result = _bounded_process(
-        ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", name]
+        [cli, "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", name]
     )
     host = result.stdout.decode("utf-8", "replace").strip()
     if (
         result.state != "completed"
         or result.code != 0
-        or not (host.startswith("unix:///") or re.fullmatch(r"npipe:////\./pipe/[A-Za-z0-9_.-]+", host))
+        or not (
+            re.fullmatch(r"unix:///(?!/)[^\x00-\x1f\x7f?#]+", host)
+            or sys.platform == "win32"
+            and re.fullmatch(r"npipe:////\./pipe/[A-Za-z0-9_.-]+", host)
+        )
     ):
         raise VerifyError("Choose a Docker context with a local Unix socket or a local Windows pipe.")
+    if sys.platform == "darwin" and not Path(host.removeprefix("unix://")).is_socket():
+        raise VerifyError("Start Docker Desktop and check the local desktop-linux context.")
     return host
 
 
@@ -325,10 +344,11 @@ def verify(
     payloads = [protocol.encode({"files": files, "reviewer": script}) for files in (before, after)]
     if any(len(payload) > 256 * 1024 for payload in payloads):
         raise VerifyError("The verification snapshot is too large.")
-    host = _docker_host()
+    cli = _docker_cli()
+    host = _docker_host(cli)
     # An empty Docker configuration prevents CLI proxy settings from entering the containers.
     with TemporaryDirectory(prefix="sweep-home-docker-") as directory:
-        docker = ["docker", "--config", directory, "--host", host]
+        docker = [cli, "--config", directory, "--host", host]
         image_id, system, architecture = _image(docker, image)
         first = _phase(docker, image_id, payloads[0], timeout, 1, fail_marker, pass_marker)
         second = _phase(docker, image_id, payloads[1], timeout, 0, pass_marker, fail_marker)
