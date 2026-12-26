@@ -155,6 +155,20 @@ class ConsentTests(unittest.TestCase):
         self.queue.authorize(self.repo, self.url)
         self.add()
 
+    def test_windows_policy_file_and_shared_size_limit(self):
+        self.rules.write_text('{"exclude":["example/*"]}', encoding="utf-8-sig")
+        with self.assertRaisesRegex(ValueError, "excluded"):
+            self.queue.authorize(self.repo, self.url)
+        raw = b'{"exclude":[]}'.ljust(1024 * 1024)
+        self.rules.write_bytes(raw + b" ")
+        with self.assertRaises(ValueError):
+            self.queue.authorize(self.repo, self.url)
+        self.rules.write_bytes(raw)
+        self.queue.authorize(self.repo, self.url)
+        self.env["OSS_SWEEP_POLICY_FILE"] = "rules.json"
+        with self.assertRaises(ValueError):
+            self.add()
+
     def test_no_legacy_http_claim_can_download_source(self):
         self.cli("authorize", self.url)
         self.add()

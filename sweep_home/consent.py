@@ -12,7 +12,7 @@ from typing import NamedTuple
 from ._snapshot import validate_repo
 
 SCOPE = "volunteer-proposals"
-_MAX = 512 * 1024
+_MAX = 1024 * 1024
 
 
 class Grant(NamedTuple):
@@ -30,7 +30,7 @@ def _unique(items):
 def _json(raw):
     if len(raw) > _MAX:
         raise ValueError("Oversized response")
-    obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    obj = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=_unique)
     if not isinstance(obj, dict):
         raise ValueError("Expected a JSON object")
     return obj
@@ -43,7 +43,7 @@ def exclusions():
         return set()
     try:
         path = Path(filename)
-        if not path.is_file():
+        if not path.is_absolute() or not path.is_file():
             raise ValueError
         with path.open("rb") as stream:
             obj = _json(stream.read(_MAX + 1))

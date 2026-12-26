@@ -31,7 +31,7 @@ To withdraw permission, edit or remove the public grant comment. Notify the oper
 
 ### Shared exclusions
 
-Set `OSS_SWEEP_POLICY_FILE` to an absolute path on each coordinator and worker using the common policy. Use UTF-8 JSON with a single field and a maximum file size of 512 KiB.
+Set `OSS_SWEEP_POLICY_FILE` to an absolute path on each coordinator and worker using the common policy. Use UTF-8 JSON with a single field and a maximum file size of 1 MiB. A UTF-8 byte order mark is accepted.
 
 ```json
 {"exclude":["owner/*","other/project"]}
