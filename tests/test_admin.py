@@ -12,6 +12,7 @@ from unittest.mock import patch
 from sweep_home import coordinator as c
 from sweep_home import protocol, verify
 from sweep_home._snapshot import task_id
+from tests.consent_fixture import authorize
 
 
 class AdminTests(unittest.TestCase):
@@ -22,6 +23,7 @@ class AdminTests(unittest.TestCase):
         self.path = self.root / "queue.sqlite3"
         self.queue = c.Coordinator(self.path)
         self.queue.init()
+        authorize(self, self.queue, "elsewhere/project")
         self.key = self.queue.invite("proposer")
         self.task = protocol.sample_task()
         self.repo = self.task["repository"]
@@ -88,14 +90,18 @@ class AdminTests(unittest.TestCase):
         active = self.queue.request(self.key, "/claim", claim)
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript(
-                "DROP TABLE reviews; DROP TABLE paused; DROP TABLE exclusions; PRAGMA user_version=1;"
+                "DROP TABLE grants; DROP TABLE withdrawn; DROP TABLE reviews; DROP TABLE paused; DROP TABLE exclusions; PRAGMA user_version=1;"
             )
             # A failed first transaction cannot partially migrate the database.
             with self.assertRaises(PermissionError):
                 self.queue.request("wrong", "/claim", claim)
             self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 1)
             self.assertEqual(json.loads(self.cli("status"))["pending"], 1)
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 3)
+            with self.assertRaises(c.RepositoryPaused):
+                self.queue.request(self.key, "/claim", claim)
+            self.assertEqual(self.queue.export(self.root / "blocked"), 0)
+            authorize(self, self.queue)
             self.assertEqual(self.queue.request(self.key, "/claim", claim), active)
             self.assertEqual(self.queue.export(self.root / "existing"), 1)
             for app, version in ((c.APP_ID, 99), (0, 1)):

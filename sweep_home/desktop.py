@@ -1,6 +1,7 @@
 """Volunteer controls. Tk widgets run only on the main thread."""
 
 import json
+import os
 import tkinter as tk
 from pathlib import Path
 from queue import Empty, SimpleQueue
@@ -259,6 +260,7 @@ class Window(VolunteerPanel):
         self.fields(
             [
                 ("Work package", "", "file"),
+                ("Consent URL", os.environ.get("OSS_SWEEP_HOME_CONSENT", ""), ""),
                 ("OpenAI API key", "", "secret"),
                 ("Package tokens", "6000", ""),
                 ("Daily tokens (UTC)", "12000", ""),
@@ -278,11 +280,16 @@ class Window(VolunteerPanel):
             return self.entries[name].get().strip()
 
         source = Path(value("Work package"))
+        consent_url = value("Consent URL")
         local = self.model.get() == "local"
         try:
             if not source.is_file():
                 raise ValueError("Select a task JSON file.")
             task = packages.load_package(source)
+            if task != protocol.sample_task() and not consent_url:
+                raise ValueError(
+                    "Paste the maintainer’s GitHub issue comment URL. Home checks permission online."
+                )
             if not all(
                 value(k).isascii() and value(k).isdecimal() and len(value(k)) <= 7
                 for k in ("Package tokens", "Daily tokens (UTC)")
@@ -328,6 +335,7 @@ class Window(VolunteerPanel):
                     limits.daily,
                     log=lambda msg: self.events.put(("note", msg)),
                     expected_task_id=task["id"],
+                    consent_url=consent_url,
                 )
                 self.events.put(
                     ("note", "Proposal saved. Check the diff and have a reviewer run the regression.")

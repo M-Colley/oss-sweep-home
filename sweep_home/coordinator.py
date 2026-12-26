@@ -12,6 +12,7 @@ from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
+from . import consent as policy
 from . import protocol, verify
 from ._snapshot import validate_repo
 from .protocol import MAX_PACKET, validate_result, validate_task
@@ -67,7 +68,7 @@ def read_task_file(path: Path) -> dict:
 
 
 def validate_admission(task: dict) -> None:
-    """Apply snapshot restrictions. Operators verify consent and rights separately."""
+    """Apply snapshot restrictions before the separate live permission check."""
     validate_task(task)
     if task["license"] not in LICENSES:
         raise ValueError("The project license is outside the pilot's supported list.")
@@ -99,6 +100,15 @@ def _migrate(db):
         "reviewed INTEGER NOT NULL, report BLOB, CHECK((verdict='approved')=(report IS NOT NULL)))"
     )
     db.execute("PRAGMA user_version=2")
+
+
+def _migrate_grants(db):
+    db.execute(
+        "CREATE TABLE grants (repo TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, "
+        "url TEXT NOT NULL, actor INTEGER NOT NULL, expires INTEGER NOT NULL)"
+    )
+    db.execute("CREATE TABLE withdrawn (url TEXT PRIMARY KEY NOT NULL, revoked INTEGER NOT NULL)")
+    db.execute("PRAGMA user_version=3")
 
 
 def _name(value):
@@ -152,11 +162,48 @@ class Coordinator:
             db.execute("PRAGMA foreign_keys=ON")
             db.execute("BEGIN IMMEDIATE")
             version = db.execute("PRAGMA user_version").fetchone()[0]
-            if db.execute("PRAGMA application_id").fetchone()[0] != APP_ID or version not in (1, 2):
+            if db.execute("PRAGMA application_id").fetchone()[0] != APP_ID or version not in (1, 2, 3):
                 raise ValueError("Expected an initialized OSS Sweep Home database")
             if version == 1:
                 _migrate(db)
+            if version < 3:
+                _migrate_grants(db)
             yield db
+
+    def authorize(self, repo, url):
+        grant = policy.verify(repo, url)
+        with self._transaction() as db:
+            if db.execute("SELECT 1 FROM withdrawn WHERE url=?", (grant.url,)).fetchone():
+                raise ValueError("This authorization was withdrawn. Use a new comment.")
+            current = db.execute("SELECT url,actor,expires FROM grants WHERE repo=?", (repo,)).fetchone()
+            if current and tuple(current) != grant:
+                raise ValueError("Withdraw the previous grant before replacing it")
+            db.execute("INSERT OR IGNORE INTO grants VALUES(?,?,?,?)", (repo, *grant))
+
+    def withdraw(self, repo):
+        with self._transaction() as db:
+            grant = db.execute("SELECT url FROM grants WHERE repo=?", (validate_repo(repo),)).fetchone()
+            if not grant:
+                raise ValueError("No current authorization to withdraw")
+            db.execute("INSERT INTO withdrawn VALUES(?,?)", (grant["url"], int(time.time())))
+            db.execute("DELETE FROM grants WHERE repo=?", (repo,))
+            db.execute(
+                "UPDATE tasks SET member=NULL,lease=NULL,expires=NULL WHERE repo=? AND result IS NULL",
+                (repo,),
+            )
+
+    def _permit(self, db, repo):
+        _require_active(db, repo)
+        grant = db.execute("SELECT url,actor,expires FROM grants WHERE repo=?", (repo,)).fetchone()
+        if not grant or grant["expires"] <= time.time():
+            raise RepositoryPaused("Project needs current verified maintainer consent")
+        try:
+            current = policy.verify(repo, grant["url"])
+            if current != tuple(grant):
+                raise ValueError("Authorization changed")
+            return current
+        except ValueError as exc:
+            raise RepositoryPaused(str(exc)) from exc
 
     def invite(self, name):
         _name(name)
@@ -194,11 +241,18 @@ class Coordinator:
 
     def status(self):
         with self._transaction() as db:
+            rules = policy.exclusions()
+            db.create_function("excluded", 1, lambda repo: policy.excluded(repo, rules))
             return dict(
                 db.execute(
                     """
+                    WITH held AS (
+                        SELECT repo FROM paused UNION
+                        SELECT t.repo FROM tasks t LEFT JOIN grants g ON t.repo=g.repo
+                        WHERE g.repo IS NULL OR g.expires<=:now OR excluded(t.repo)
+                    )
                     SELECT (SELECT count(*) FROM members WHERE revoked IS NULL) AS members,
-                           (SELECT count(*) FROM paused) AS paused_repositories,
+                           (SELECT count(*) FROM held) AS paused_repositories,
                            count(p.repo) AS paused_tasks,
                            count(CASE WHEN p.repo IS NULL AND result IS NULL
                                            AND (expires IS NULL OR expires<=:now) THEN 1 END) AS queued,
@@ -210,7 +264,7 @@ class Coordinator:
                            count(result)-count(r.verdict) AS pending,
                            count(CASE WHEN r.verdict='approved' THEN 1 END) AS approved,
                            count(CASE WHEN r.verdict='rejected' THEN 1 END) AS rejected
-                    FROM tasks t LEFT JOIN paused p ON p.repo=t.repo
+                    FROM tasks t LEFT JOIN held p ON p.repo=t.repo
                                  LEFT JOIN reviews r ON r.task=t.id
                     """,
                     {"now": int(time.time())},
@@ -223,7 +277,7 @@ class Coordinator:
         if consent is not True or task["license"] != license_id:
             raise ValueError("Confirm project consent and the exact supported SPDX license")
         with self._transaction() as db:
-            _require_active(db, task["repository"])
+            self._permit(db, task["repository"])
             return bool(
                 db.execute(
                     "INSERT INTO tasks(id,repo,task,consent_at) VALUES(?,?,?,?) "
@@ -241,11 +295,31 @@ class Coordinator:
                 raise PermissionError
             now = int(time.time())
             if endpoint == "/claim" and body.keys() == {"repository"}:
-                return _claim(db, row, now, validate_repo(body["repository"]))
+                repo = validate_repo(body["repository"])
+                packet = _claim(db, row, now, repo)
+                if packet["task"] is not None:
+                    self._permit(db, repo)
+                return packet
+            if endpoint == "/check" and body.keys() == {"lease", "task_id", "action"}:
+                if body["action"] not in ("model", "delivery") or not isinstance(body["lease"], str):
+                    raise ValueError("Invalid permission check")
+                task = db.execute(
+                    "SELECT id,repo,expires,result IS NOT NULL AS submitted FROM tasks WHERE member=? AND lease=?",
+                    (row["id"], body["lease"]),
+                ).fetchone()
+                if (
+                    not task
+                    or task["id"] != body["task_id"]
+                    or (task["submitted"] and body["action"] != "delivery")
+                    or (not task["submitted"] and task["expires"] <= now)
+                ):
+                    raise LeaseConflict
+                self._permit(db, task["repo"])
+                return {"allowed": True}
             if endpoint == "/release" and body.keys() == {"lease", "reason"}:
                 return _release(db, row, now, body["lease"], body["reason"])
             if endpoint == "/submit" and body.keys() == {"lease", "result"}:
-                return _submit(db, row["id"], now, body["lease"], body["result"])
+                return _submit(db, row["id"], now, body["lease"], body["result"], self._permit)
             raise ValueError("Unexpected request")
 
     def review(self, task_id, *, reviewer, verdict, report=None, regression=None):
@@ -268,7 +342,7 @@ class Coordinator:
             ).fetchone()
             if not row:
                 raise ValueError("Select an exported proposal")
-            _require_active(db, row["repo"])
+            self._permit(db, row["repo"])
             if reviewer.lower() == row["name"].lower():
                 raise ValueError("The participant cannot review their own proposal")
             if raw is not None:
@@ -282,15 +356,28 @@ class Coordinator:
 
     def export(self, dest, *, all_results=False):
         with self._transaction() as db:
-            dest.mkdir(mode=0o700)
-            count = 0
-            for row in db.execute(
-                "SELECT t.*,m.name,r.verdict,r.reviewer,r.reviewed,r.report FROM tasks t "
-                "JOIN members m ON t.member=m.id LEFT JOIN reviews r ON r.task=t.id "
-                "WHERE result IS NOT NULL AND (exported IS NULL OR ?) "
-                "AND t.repo NOT IN (SELECT repo FROM paused)",
+            ids = db.execute(
+                "SELECT id FROM tasks WHERE result IS NOT NULL AND (exported IS NULL OR ?) "
+                "AND repo NOT IN (SELECT repo FROM paused)",
                 (all_results,),
-            ):
+            ).fetchall()
+        dest.mkdir(mode=0o700)
+        count = 0
+        # Release the write lock between exports so an operator can withdraw a grant.
+        for candidate in ids:
+            with self._transaction() as db:
+                row = db.execute(
+                    "SELECT t.*,m.name,r.verdict,r.reviewer,r.reviewed,r.report FROM tasks t "
+                    "JOIN members m ON t.member=m.id LEFT JOIN reviews r ON r.task=t.id "
+                    "WHERE t.id=? AND (exported IS NULL OR ?)",
+                    (candidate["id"], all_results),
+                ).fetchone()
+                if not row:
+                    continue
+                try:
+                    grant = self._permit(db, row["repo"])
+                except RepositoryPaused:
+                    continue
                 task, result = _decode(row["task"]), _decode(row["result"])
                 validate_task(task)
                 validate_result(task, result)
@@ -307,19 +394,20 @@ class Coordinator:
                     "submitted": row["submitted"],
                     "consent_at": row["consent_at"],
                 }
+                if grant is not None:
+                    metadata["permission"] = dict(grant._asdict(), scope=policy.SCOPE)
                 if row["verdict"]:
                     metadata.update(reviewer=row["reviewer"], reviewed=row["reviewed"])
                 if row["report"] is not None:
                     (folder / "report.json").write_bytes(row["report"])
                     metadata["report_sha256"] = verify._hash(row["report"])
                 (folder / "review.json").write_bytes(_encode(metadata))
+                db.execute(
+                    "UPDATE tasks SET exported=? WHERE id=? AND exported IS NULL",
+                    (int(time.time()), row["id"]),
+                )
                 count += 1
-            db.execute(
-                "UPDATE tasks SET exported=? WHERE result IS NOT NULL AND exported IS NULL "
-                "AND repo NOT IN (SELECT repo FROM paused)",
-                (int(time.time()),),
-            )
-            return count
+        return count
 
 
 def _check_report(row, raw, script):
@@ -441,7 +529,7 @@ def _release(db, member, now, lease, reason):
     return {"released": True}
 
 
-def _submit(db, member, now, lease, result):
+def _submit(db, member, now, lease, result, permit):
     if not isinstance(lease, str) or not isinstance(result, dict):
         raise ValueError("Invalid submission")
     raw = _item(result)
@@ -450,13 +538,13 @@ def _submit(db, member, now, lease, result):
     ).fetchone()
     if not row:
         raise LeaseConflict
+    if row["result"] is None and row["expires"] <= now:
+        raise LeaseConflict
+    permit(db, row["repo"])
     if row["result"] is not None:
         if raw != row["result"]:
             raise LeaseConflict
     else:
-        if row["expires"] <= now:
-            raise LeaseConflict
-        _require_active(db, row["repo"])
         validate_result(_decode(row["task"]), result)
         db.execute("UPDATE tasks SET result=?,submitted=? WHERE id=?", (raw, now, row["id"]))
     return {"accepted": True}
@@ -488,8 +576,10 @@ class _Handler(BaseHTTPRequestHandler):
         h = self.headers
         if h.get_all("Host") != [f"127.0.0.1:{self.server.server_port}"] or "Origin" in h:
             return self.send_error(403)
-        if self.path not in ("/claim", "/submit", "/release"):
+        if self.path not in ("/claim", "/submit", "/release", "/check"):
             return self.send_error(404)
+        if self.path == "/claim" and h.get_all("X-Sweep-Consent") != ["1"]:
+            return self.send_error(426)
         auth = h.get_all("Authorization", [])
         token = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", auth[0]) if len(auth) == 1 else None
         if not token:
@@ -542,7 +632,10 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Create a new local database")
     commands.add_parser("status", help="Print aggregate queue and review counts as JSON")
-    for action in ("pause", "resume"):
+    grant = commands.add_parser("authorize", help="Verify a maintainer's project permission")
+    grant.add_argument("repository")
+    grant.add_argument("comment_url")
+    for action in ("pause", "resume", "withdraw"):
         commands.add_parser(action).add_argument("repository")
     for action in ("invite", "revoke"):
         commands.add_parser(action).add_argument("name")
@@ -552,7 +645,7 @@ def main(argv=None):
         "--consent",
         required=True,
         action="store_true",
-        help="Confirm project permission to distribute this public task",
+        help="Confirm operator review of this task after authorizing the project",
     )
     enqueue.add_argument("--license", required=True, choices=LICENSES)
     serve = commands.add_parser("serve")
@@ -573,6 +666,10 @@ def main(argv=None):
             queue.init()
         elif args.command == "status":
             print(json.dumps(queue.status(), sort_keys=True))
+        elif args.command == "authorize":
+            queue.authorize(args.repository, args.comment_url)
+        elif args.command == "withdraw":
+            queue.withdraw(args.repository)
         elif args.command == "pause":
             queue.pause(args.repository)
         elif args.command == "resume":

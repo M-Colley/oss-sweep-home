@@ -16,11 +16,11 @@ Inspect the JSON and [start a local model](LOCAL.md). Open **Work package** in t
 python -m sweep_home.packages run task.json result.json --provider local --limit 6000 --daily-limit 12000 --task-id 169161ac30aeb65af45a6a5e
 ```
 
-The local provider uses the existing llama.cpp server at `127.0.0.1:8080`. It can work offline after model setup. A model may decline the task or produce an invalid edit. For a deterministic example without inference, run `python -m sweep_home --demo`.
+The local provider uses the existing llama.cpp server at `127.0.0.1:8080`. The built-in sample works offline after model setup. A model may decline the task or produce an invalid edit. For a deterministic example without inference, run `python -m sweep_home --demo`.
 
 ## Use a public package
 
-Obtain the task and its expected ID from a trusted organizer. Check the original project, source files, issue comments, redistribution permission, attribution and AI contribution policy. Decline packages containing personal data, credentials, private code or suspected vulnerabilities. Task hashes detect changed contents. They cannot establish who supplied the task or whether maintainers agreed to participate.
+Obtain the task, its expected ID and the [maintainer’s permission permalink](COORDINATOR.md#verify-maintainer-permission) from a trusted organizer. Enter the permalink in **Consent URL** on the desktop or pass `--consent-url` on the command line. Both accept `OSS_SWEEP_HOME_CONSENT` as a default. Home checks GitHub directly before input counting, generation and file export, including retries. Only the exact built-in sample skips GitHub. The checks send the repository and comment identifier to GitHub. File mode cannot observe a coordinator’s local withdrawal or pause. Maintainers should edit or remove the public grant when withdrawing, and operators should update the shared exclusions. Check the original project, source files, issue comments, redistribution permission, attribution and AI contribution policy. Decline packages containing personal data, credentials, private code or suspected vulnerabilities. Task hashes detect changed contents. They cannot establish who supplied the task or whether maintainers agreed to participate.
 
 The organizer can [prepare a snapshot with OSS Sweep](COORDINATOR.md#1-choose-the-project-and-prepare-the-task). Distribute the reviewed JSON and license notices only with permission. The same admission checks apply to downloaded and queued tasks. Home accepts GitHub snapshots under MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD or Zlib. It rejects closed issues and hints about disabled, collaborator-only or unrecognized pull request policies. Verify current project settings independently. Keep source context within 64 KiB and compact UTF-8 JSON within 128 KiB. The loader allows 1 MiB including whitespace. Use a file of at most 128 KiB for the Docker verifier.
 
@@ -29,7 +29,7 @@ Use the local command above with your downloaded filename and reviewed task ID. 
 For hosted inference, use the following command only when the project permits sharing with OpenAI. Replace `REVIEWED_ID` with the actual ID. The terminal prompts privately for a dedicated API key. OpenAI receives the objective, source files and issue context when counting input tokens, even if the full reservation later exceeds your limits. Generation can incur API charges.
 
 ```sh
-python -m sweep_home.packages run task.json result.json --provider openai --task-id REVIEWED_ID
+python -m sweep_home.packages run task.json result.json --provider openai --task-id REVIEWED_ID --consent-url "https://github.com/OWNER/REPO/issues/123#issuecomment-456"
 ```
 
 ## Charges and recovery

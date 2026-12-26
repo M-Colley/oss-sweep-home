@@ -15,6 +15,7 @@ from sweep_home import coordinator, protocol, trial, verify
 from sweep_home.resources import Gates
 from sweep_home.session import Limits, Session
 from sweep_home.worker import Worker
+from tests.consent_fixture import authorize
 
 REVIEWER = protocol.SAMPLE_REGRESSION
 IMAGE_ID = "sha256:" + "a" * 64
@@ -249,6 +250,7 @@ def _exercise_review_loop(test, image):
         db = root / "queue.sqlite3"
         queue = coordinator.Coordinator(db)
         queue.init()
+        authorize(test, queue)
         task = protocol.sample_task()
         invite = queue.invite("volunteer")
         test.assertTrue(queue.enqueue(task, consent=True, license_id="MIT"))

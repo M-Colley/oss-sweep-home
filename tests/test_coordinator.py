@@ -13,6 +13,7 @@ from sweep_home import coordinator as c
 from sweep_home._snapshot import task_id
 from sweep_home.network import Team
 from sweep_home.protocol import sample_result, sample_task
+from tests.consent_fixture import authorize
 
 
 class CoordinatorTests(unittest.TestCase):
@@ -23,6 +24,7 @@ class CoordinatorTests(unittest.TestCase):
         self.path = self.root / "queue.sqlite3"
         self.queue = c.Coordinator(self.path)
         self.queue.init()
+        authorize(self, self.queue, "example/other")
         self.key = self.queue.invite("ada")
         self.task = sample_task()
         self.claim = {"repository": self.task["repository"]}
@@ -130,6 +132,7 @@ class CoordinatorTests(unittest.TestCase):
         headers = {
             "Authorization": "Bearer " + self.key,
             "Content-Type": "application/json",
+            "X-Sweep-Consent": "1",
             **overrides,
         }
         with closing(HTTPConnection("127.0.0.1", self.port, timeout=5)) as conn:
@@ -225,7 +228,7 @@ class CoordinatorTests(unittest.TestCase):
         self.assertEqual(self.post("/claim", self.claim)[1]["lease"], lease)
         self.assertEqual(self.post("/submit", payload)[0], 200)
         self.queue.pause(repo)
-        self.assertEqual(self.post("/submit", payload)[0], 200)
+        self.assertEqual(self.post("/submit", payload)[0], 503)
         self.assertEqual(self.queue.status()["submitted"], 1)
 
     def test_pause_does_not_extend_lease_or_prevent_release(self):

@@ -14,6 +14,7 @@ from sweep_home.resources import Gates
 from sweep_home.session import Limits, Session
 from sweep_home.trial import _Example, run_trial
 from sweep_home.worker import Worker
+from tests.consent_fixture import authorize
 
 
 class QueueTest(TestCase):
@@ -22,6 +23,7 @@ class QueueTest(TestCase):
         self.root = path / "worker"
         self.queue = coordinator.Coordinator(path / "pilot.db")
         self.queue.init()
+        authorize(self, self.queue)
         self.user = self.queue.invite("worker")
         self.repo = "example/rounding"
         server = self.enterContext(coordinator.Server(self.queue, 0))
