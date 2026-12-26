@@ -201,7 +201,7 @@ class Session:
         try:
             self._check(lease, task_id, "model")
         except ValueError:
-            self.ledger.settle(task_id, 0)
+            self.ledger.cancel_unstarted(task_id, self.identifier)
             raise
         try:
             reply = self.provider.generate(request)

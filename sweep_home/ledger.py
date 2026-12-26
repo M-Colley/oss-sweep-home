@@ -142,6 +142,18 @@ class Ledger:
                 (task_id, day, session_id, tokens),
             )
 
+    def cancel_unstarted(self, task_id: str, session_id: str) -> None:
+        """Release this session's hold only when preflight failed before generation."""
+        _validate_id(task_id, "Task ID")
+        _validate_id(session_id, "Session ID")
+        with self._connection() as db:
+            cancelled = db.execute(
+                "DELETE FROM reservations WHERE task_id=? AND session_id=? AND used_tokens IS NULL",
+                (task_id, session_id),
+            )
+            if cancelled.rowcount != 1:
+                raise LedgerError("No outstanding reservation for this task and session.")
+
     def settle(self, task_id: str, used: int) -> None:
         """Replace the reserved charge once with confirmed provider usage."""
         _validate_id(task_id, "Task ID")

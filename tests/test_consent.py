@@ -203,6 +203,77 @@ class ConsentTests(unittest.TestCase):
             session.run(Event(), lambda _: None)
         provider.generate.assert_not_called()
         self.assertEqual(session.ledger.today().tokens, 0)
+        self.assertEqual(session.ledger.today().attempts, 0)
+        self.api.return_value = self.item
+        provider.count.side_effect = None
+        provider.count.return_value = 100
+        provider.generate.return_value = response()
+        resumed = Session(
+            self.origin, self.key, self.repo, "", Limits(), self.root / "state", provider=provider
+        )
+        self.assertEqual(resumed.run(Event(), lambda _: None), 1)
+        provider.generate.assert_called_once()
+        self.assertEqual(resumed.ledger.today().attempts, 1)
+
+    def test_file_can_retry_after_permission_service_fails_before_generation(self):
+        self.task["objective"] = "Different assignment"
+        self.task["id"] = task_id(self.task)
+        src, dest = self.root / "input", self.root / "result"
+        src.write_bytes(protocol.encode(self.task))
+        provider = Mock(spec=network.Provider)
+        provider.count.return_value = 100
+        provider.generate.return_value = response()
+
+        def run():
+            return packages.run_package(
+                src, dest, provider, 6000, 12000, lambda _: None, root=self.root, consent_url=self.url
+            )
+
+        self.api.side_effect = [self.item, ValueError("Offline")]
+        with self.assertRaisesRegex(ValueError, "Offline"):
+            run()
+        provider.generate.assert_not_called()
+        self.assertFalse(dest.exists())
+        self.api.side_effect = None
+        run()
+        self.assertTrue(dest.exists())
+        self.assertEqual(provider.count.call_count, 2)
+        provider.generate.assert_called_once()
+
+    def test_local_package_confirmation_discloses_github_before_network_access(self):
+        try:
+            from sweep_home import desktop
+        except ImportError as exc:
+            if exc.name not in ("tkinter", "_tkinter"):
+                raise
+            self.skipTest("Tk unavailable")
+        src = self.root / "input"
+        window = Mock()
+        window.model.get.return_value = "local"
+        window.entries = {}
+        for key, value in {
+            "Work package": str(src),
+            "Consent URL": self.url,
+            "Package tokens": "6000",
+            "Daily tokens (UTC)": "12000",
+        }.items():
+            window.entries[key] = Mock()
+            window.entries[key].get.return_value = value
+        self.enterContext(patch.object(desktop, "state_root", return_value=self.root))
+        self.enterContext(patch.object(desktop, "LocalProvider"))
+        self.enterContext(
+            patch.object(desktop.filedialog, "asksaveasfilename", return_value=str(self.root / "result"))
+        )
+        dialog = self.enterContext(patch.object(desktop.messagebox, "askokcancel", return_value=False))
+        for real in (False, True):
+            if real:
+                self.task["objective"] = "Different assignment"
+                self.task["id"] = task_id(self.task)
+            src.write_bytes(protocol.encode(self.task))
+            desktop.Window.start_package(window)
+            self.assertEqual("GitHub" in dialog.call_args.args[1], real)
+        self.assertEqual(dialog.call_count, 2)
+        self.api.assert_not_called()
 
     def test_downloaded_package_requires_permission_and_rechecks_before_export(self):
         self.task["objective"] = "Different assignment"

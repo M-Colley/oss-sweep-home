@@ -34,7 +34,7 @@ python -m sweep_home.packages run task.json result.json --provider openai --task
 
 ## Charges and recovery
 
-The default caps are 6,000 tokens per package and 12,000 per UTC day. Home reserves the counted input plus 1,800 output tokens before generation. The ledger records reported usage even for invalid edits. Missing or uncertain usage keeps the full reservation for that UTC day. A reported overage halts new reservations. Unresolved or completed tasks remain blocked against repeat generation across restarts. Inspect the provider's records before investigating any unexpected charges.
+The default caps are 6,000 tokens per package and 12,000 per UTC day. Home reserves the counted input plus 1,800 output tokens before generation. If the last permission check fails before generation, Home cancels the reservation. Retry the package when permission can be verified again. The ledger records reported usage even for invalid edits. Missing or uncertain usage keeps the full reservation for that UTC day. A reported overage halts new reservations. Unresolved or completed tasks remain blocked against repeat generation across restarts. Inspect the provider's records before investigating any unexpected charges.
 
 Local models, hosted calls and team sessions share `budget.sqlite3` in the same profile. The state directory is `%LOCALAPPDATA%\OSS Sweep Home` on Windows and `$XDG_STATE_HOME/oss-sweep-home` on Linux, defaulting to `~/.local/state/oss-sweep-home`. Keep that directory private. Separate devices and profiles have independent budgets and duplicate checks. Organizers should assign each task to one volunteer.
 

@@ -318,6 +318,11 @@ class Window(VolunteerPanel):
             if local
             else "OpenAI will receive the issue and source. API charges apply."
         )
+        if task != protocol.sample_task():
+            disclosure += (
+                "\nHome contacts GitHub to verify permission before counting, generation and export. "
+                "GitHub receives the repository name and comment ID."
+            )
         if not messagebox.askokcancel(
             "Confirm work package",
             f"Repository: {task['repository']}\nCommit: {task['base_sha']}\nFiles: {len(task['files'])}    License: {task['license']}\nPackage maximum: {limits.session:,} tokens\nToday: {used:,} / {limits.daily:,} tokens\n\n{disclosure}\nThe result stays local. Run this package?",

@@ -47,13 +47,12 @@ def _propose(task, provider, limits, ledger, log, check):
     reserve = tokens + network.OUTPUT
     ledger.reserve(task_id, reserve, limits.daily, session_id, limits.session)
     log(f"Reserved {reserve:,} tokens for a single edit.")
-    # Unknown usage permanently retains this reservation. Never replay generation.
     try:
         check()
     except ValueError:
-        # No generation request left this PC. Record zero rather than an uncertain charge.
-        ledger.settle(task_id, 0)
+        ledger.cancel_unstarted(task_id, session_id)
         raise
+    # Unknown usage permanently retains this reservation. Never replay generation.
     reply = provider.generate(request)
     actual = network.usage(reply)
     ledger.settle(task_id, actual)

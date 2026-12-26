@@ -21,6 +21,20 @@ class LedgerTests(unittest.TestCase):
         self.addCleanup(day.stop)
         self.ledger = Ledger(self.path)
 
+    def test_preflight_cancellation_only_removes_own_unsettled_hold(self):
+        self.ledger.reserve("task", 50, 80, "first", 50)
+        with self.assertRaises(LedgerError):
+            self.ledger.cancel_unstarted("task", "second")
+        self.assertTrue(self.ledger.seen("task"))
+        self.ledger.cancel_unstarted("task", "first")
+        self.assertEqual(self.ledger.today().attempts, 0)
+        self.ledger.reserve("task", 50, 80, "second", 50)
+        self.ledger.settle("task", 0)
+        with self.assertRaises(LedgerError):
+            self.ledger.cancel_unstarted("task", "second")
+        self.assertTrue(self.ledger.seen("task"))
+        self.assertEqual(self.ledger.today().attempts, 1)
+
     def test_reservations_count_toward_both_limits(self):
         self.ledger.reserve("first", 50, 80, "one", 50)
         with self.assertRaisesRegex(LedgerError, "session token limit"):
