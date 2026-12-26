@@ -5,6 +5,7 @@ import re
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from urllib.parse import urlsplit
 
+from . import consent
 from .protocol import encode
 
 MODEL = "gpt-5.4-mini-2026-03-17"
@@ -55,10 +56,11 @@ def post(base, path, key, payload):
                 "User-Agent": "oss-sweep-home/0.4",
                 "Accept": "application/json",
                 "Connection": "close",
+                **({"X-Sweep-Consent": "1"} if path == "/claim" else {}),
             },
         )
         with connection.getresponse() as response:
-            if response.status == 409 and path == "/submit" and base != OPENAI:
+            if response.status == 409 and path in ("/submit", "/check") and base != OPENAI:
                 raise SubmissionConflict(
                     "Coordinator returned HTTP 409. The lease expired or the proposal conflicts. "
                     "Ask the coordinator to review the assignment."
@@ -96,6 +98,7 @@ class Team:
         self._invite = invite
 
     def claim(self, repo):
+        consent.require_allowed(repo)
         packet = post(self.url, "/claim", self._invite, {"repository": repo})
         if packet == {"task": None}:
             return None
@@ -106,6 +109,13 @@ class Team:
         ):
             raise ValueError("Invalid assignment.")
         return packet
+
+    def check(self, lease, task_id, action):
+        ack = post(
+            self.url, "/check", self._invite, {"lease": lease, "task_id": task_id, "action": action}
+        )
+        if ack.get("allowed") is not True:
+            raise TransportError("No current permission for this task.")
 
     def release(self, lease, reason):
         if reason not in ("stop", "seen", "budget"):

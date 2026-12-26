@@ -34,6 +34,12 @@ The model counts input first. The client reserves that count plus 1,800 output t
 
 GitHub requests are public. OSS Sweep coordinates assignments, maintains review procedures, reconciles duplicate work and manages one publication path. The maintainer decides what to accept.
 
+## Verify project permission
+
+The [maintainer grant](COORDINATOR.md#verify-maintainer-permission) specifies one public repository, the volunteer proposal scope and a UTC expiry. The coordinator checks the original GitHub comment before distributing work, accepting proposals or exporting results. Workers check with the coordinator before counting input, generating an edit and delivering a result. Downloaded packages check the public comment directly. The built-in synthetic demo stays offline. A separate approval governs publication.
+
+Operators can apply [shared owner or repository exclusions](COORDINATOR.md#shared-exclusions) through `OSS_SWEEP_POLICY_FILE`. Upgrade the coordinator, client and reverse proxy together. Earlier tasks stay on hold until a maintainer grants permission.
+
 ## Join a team queue
 
 Obtain the coordinator's HTTPS origin, your private invitation and a repository name from a project you trust. Enter these under **Team queue**. Choose a [local model](LOCAL.md) or supply your own dedicated [OpenAI API key](https://developers.openai.com/api/docs/quickstart). Keep it private. API usage can incur charges. The optional hosted mode uses [GPT-5.4 mini](https://developers.openai.com/api/docs/models/gpt-5.4-mini) through the Responses API. The project cannot choose the model, destination, quota or executable commands.

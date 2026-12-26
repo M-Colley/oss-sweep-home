@@ -11,7 +11,7 @@ from contextlib import closing
 from getpass import GetPassWarning, getpass
 from pathlib import Path
 
-from . import network, protocol
+from . import consent, network, protocol
 from .coordinator import read_task_file, validate_admission
 from .ledger import Ledger, LedgerError
 from .session import Limits, state_root
@@ -33,19 +33,25 @@ def _write_new(path, raw):
         os.fsync(stream.fileno())
 
 
-def _propose(task, provider, limits, ledger, log):
+def _propose(task, provider, limits, ledger, log, check):
     task_id = task["id"]
     session_id = secrets.token_hex(16)
     daily, _ = ledger.usage(session_id)
     if min(limits.session, limits.daily - daily) <= network.OUTPUT:
         raise LedgerError("Insufficient tokens to request a proposal. No input sent.")
     request = network.request_for(task)
+    check()
     tokens = provider.count(request)
     if type(tokens) is not int or not 1 <= tokens <= 200000:
         raise ValueError("Input tokens could not be verified.")
     reserve = tokens + network.OUTPUT
     ledger.reserve(task_id, reserve, limits.daily, session_id, limits.session)
     log(f"Reserved {reserve:,} tokens for a single edit.")
+    try:
+        check()
+    except ValueError:
+        ledger.cancel_unstarted(task_id, session_id)
+        raise
     # Unknown usage permanently retains this reservation. Never replay generation.
     reply = provider.generate(request)
     actual = network.usage(reply)
@@ -64,12 +70,25 @@ def run_package(
     *,
     root=None,
     expected_task_id=None,
+    consent_url=None,
 ) -> dict:
     """Check the selected snapshot, generate once, then export without overwriting."""
     task = load_package(source)
     task_id = task["id"]
     if expected_task_id is not None and task_id != expected_task_id:
         raise ValueError("The selected task changed. Inspect it again before continuing.")
+    grant = None
+
+    def check():
+        nonlocal grant
+        repo = task["repository"]
+        consent.require_allowed(repo)
+        if task != protocol.sample_task():
+            current = consent.verify(repo, consent_url or os.environ.get("OSS_SWEEP_HOME_CONSENT"))
+            if grant is not None and current != grant:
+                raise ValueError("Project permission changed. Inspect the task again.")
+            grant = current
+
     limits = Limits(session=limit, daily=daily_limit)
     destination = Path(destination)
     if destination.exists() or destination.is_symlink():
@@ -92,10 +111,11 @@ def run_package(
             protocol.validate_result(task, result)
             log("Recovering a saved proposal without model calls.")
         else:
-            result = _propose(task, provider, limits, ledger, log)
+            result = _propose(task, provider, limits, ledger, log, check)
             raw = protocol.encode(result)
             with db:
                 db.execute("INSERT INTO package_pending VALUES (?,?)", (task_id, raw))
+        check()
         try:
             _write_new(destination, raw)
         except OSError as exc:
@@ -117,6 +137,7 @@ def main(argv=None):
     run.add_argument("--provider", choices=("local", "openai"), default="local")
     run.add_argument("--limit", type=int, default=6000)
     run.add_argument("--daily-limit", type=int, default=12000)
+    run.add_argument("--consent-url", help="Public maintainer permission comment for this project")
     run.add_argument("--task-id", help="Require a specific reviewed task ID")
     args = parser.parse_args(argv)
     try:
@@ -148,6 +169,7 @@ def main(argv=None):
             args.limit,
             args.daily_limit,
             expected_task_id=task["id"],
+            consent_url=args.consent_url,
         )
         return 0
     except (OSError, sqlite3.Error, ValueError, EOFError) as exc:

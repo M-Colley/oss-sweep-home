@@ -40,10 +40,27 @@ class _Example:
         }
 
 
+class _TrialQueue(coordinator.Coordinator):
+    """Only distribute the immutable built-in synthetic exercise in this disposable queue."""
+
+    def _permit(self, db, repo):
+        sample = protocol.sample_task()
+        rows = db.execute("SELECT task FROM tasks")
+        if repo != sample["repository"] or any(
+            coordinator._decode(row["task"]) != sample for row in rows
+        ):
+            raise ValueError("Trial only supports the built-in synthetic sample")
+
+    def enqueue(self, task, **options):
+        if task != protocol.sample_task():
+            raise ValueError("Trial only supports the built-in synthetic sample")
+        return super().enqueue(task, **options)
+
+
 def run_trial(log=lambda msg: None):
     with TemporaryDirectory() as temp:
         root = Path(temp)
-        queue = coordinator.Coordinator(root / "queue.sqlite3")
+        queue = _TrialQueue(root / "queue.sqlite3")
         queue.init()
         invite = queue.invite("demo")
         task = protocol.sample_task()

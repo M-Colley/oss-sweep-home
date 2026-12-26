@@ -8,8 +8,9 @@ from tempfile import TemporaryDirectory
 from threading import Barrier
 from unittest.mock import Mock, patch
 
-from sweep_home import _snapshot, coordinator, network, packages, protocol
+from sweep_home import _snapshot, consent, coordinator, network, packages, protocol
 from sweep_home.ledger import Ledger, LedgerError, OverageError
+from tests.consent_fixture import comment
 
 
 def reply():
@@ -221,6 +222,8 @@ class PackageTests(unittest.TestCase):
         self.provider.generate.return_value = {}
         with self.assertRaisesRegex(ValueError, "Unknown provider usage"):
             self.run_task()
+        self.enterContext(patch.object(consent, "_read_github", return_value=comment()))
+        self.enterContext(patch.dict("os.environ", {"OSS_SWEEP_HOME_CONSENT": comment()["html_url"]}))
         self.rewrite(objective="A second task")
         self.provider.generate.return_value = {**reply(), "output": []}
         with self.assertRaisesRegex(ValueError, "no complete edit"):
@@ -238,6 +241,8 @@ class PackageTests(unittest.TestCase):
         }
         with self.assertRaises(OverageError):
             self.run_task()
+        self.enterContext(patch.object(consent, "_read_github", return_value=comment()))
+        self.enterContext(patch.dict("os.environ", {"OSS_SWEEP_HOME_CONSENT": comment()["html_url"]}))
         self.rewrite(objective="A second task")
         with self.assertRaisesRegex(LedgerError, "halted"):
             self.run_task()

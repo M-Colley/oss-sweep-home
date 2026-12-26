@@ -14,6 +14,7 @@ from sweep_home._snapshot import task_id
 from sweep_home.ledger import LedgerError, OverageError
 from sweep_home.protocol import sample_task
 from sweep_home.session import Limits, Session
+from tests.consent_fixture import authorize
 
 KEY = "sk-" + "p" * 40
 REPO = "example/rounding"
@@ -52,6 +53,7 @@ class SessionTests(unittest.TestCase):
         self.clock.time.return_value = 1_800_000_000
         self.queue = coordinator.Coordinator(Path(directory) / "operator.sqlite3")
         self.queue.init()
+        authorize(self, self.queue)
         self.invite = self.queue.invite("one")
         server = self.enterContext(coordinator.Server(self.queue, 0))
         self.url = f"http://127.0.0.1:{server.server_port}"
